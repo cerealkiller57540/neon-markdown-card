@@ -1,4 +1,4 @@
-/* ── neon-markdown-card v5.1.2 ──
+/* ── neon-markdown-card v5.3.0 ──
  * Header néon (repris de neon-header-card-v2) + BODY full HTML/Markdown/Jinja.
  *
  *   type: custom:neon-markdown-card
@@ -214,9 +214,99 @@
  * ── v5.1.2 (28/11/2026) ──
  *   Les listes neuves rendues par un filtre (sort, select, map…), une méthode (split, keys…) ou
  *   range/expand/zip redeviennent modifiables : la 5.1.1 n'en marquait que trois sortes.
+ * ── v5.1.3 (28/11/2026) ──
+ *   Un nombre d'enfants qui change ne reconstruit plus tout le parent : les enfants communs sont
+ *   patchés en place, les animations des tuiles restantes continuent. xlink:href patché avec son
+ *   namespace. href SVG acceptés vers /media et /brand, comme les images.
+ * ── v5.2.0 (04/12/2026) ──
+ *   hist['x'].d : la même série en chemin SVG lissé (<path d="{{ hh.d }}">), mêmes coordonnées
+ *   que pts. Cubique monotone (Steffen) : passe par chaque mesure, jamais au-delà des valeurs
+ *   voisines, min/max inchangés. Avec step: true, d reste en marches (segments droits).
+ * ── v5.2.1 (04/12/2026) ──
+ *   history : la dernière série reçue est gardée dans le localStorage du navigateur (6 h max) et
+ *   affichée dès le premier rendu ; la requête /api/history la remplace à sa réponse.
+ * ── v5.3.0 (05/12/2026) ── sécurité
+ *   format: markdown : une valeur imprimée par {{ … }} est du texte, sa syntaxe markdown n'est plus
+ *   interprétée (un état « [x](https://…) » ou « ![](…) » ne crée plus de lien ni d'image).
+ *   Le markdown écrit dans le body est inchangé. Pour un markdown produit par un modèle :
+ *   {{ ('**' ~ nom ~ '**') | safe }}.
+ *   data-script : le script doit figurer en clair dans le body, comme data-toggle et data-step.
+ *   Couleurs, ombres, bordures et padding de config : une valeur CSS invalide reprend son défaut
+ *   (`red;}` ne crée plus de règle) ; nom de police limité à lettres, chiffres, espace, tiret.
+ *   Éditeur : les valeurs par défaut des champs couleur et px sont échappées.
+ *   Code markdown (`…`, ```) : une apostrophe ou un & d'entité ne s'affiche plus en &#39; / &amp;.
  */
 
-const NMC_VERSION = "5.1.2";
+const NMC_VERSION = "5.3.0";
+
+const nmcF2 = (n) => n.toFixed(2);
+
+// Cache navigateur de l'historique : clé = entité + fenêtre + mode, rejeté au-delà de 6 h
+// (une fenêtre plus vieille montrerait une autre période que celle annoncée).
+const NMC_HIST_CACHE_MAX = 6 * 3600 * 1000;
+const nmcHistKey = (hc) => `nmc-hist:${hc.entity}:${hc.hours}:${hc.step ? 1 : 0}`;
+function nmcHistCacheGet(hc) {
+  try {
+    const raw = localStorage.getItem(nmcHistKey(hc));
+    if (!raw) return null;
+    const c = JSON.parse(raw);
+    return c && Date.now() - c.at < NMC_HIST_CACHE_MAX ? c.v : null;
+  } catch (e) {
+    return null;
+  }
+}
+function nmcHistCacheSet(hc, v) {
+  try {
+    localStorage.setItem(nmcHistKey(hc), JSON.stringify({ at: Date.now(), v }));
+  } catch (e) {
+    /* quota plein ou stockage interdit : on garde juste le chargement réseau */
+  }
+}
+
+// Segments droits : conserve les marches verticales (même x, deux valeurs) de step: true.
+function nmcStepPath(xy) {
+  if (!xy.length) return "";
+  return xy.map(([x, y], i) => `${i ? "L" : "M"}${nmcF2(x)},${nmcF2(y)}`).join("");
+}
+
+// Hermite cubique monotone de Steffen (1990) écrit en Bézier : la courbe passe par chaque point
+// et reste entre deux mesures voisines (pas de dépassement, min/max de la série intacts).
+// Catmull-Rom brut dépasse aux changements de pente brusques : c'est ce qu'on évite ici.
+function nmcMonotonePath(raw) {
+  // x strictement croissant requis par la pente s = dy/dx : un doublon de temps garde la dernière valeur.
+  const p = [];
+  for (const q of raw) {
+    if (p.length && q[0] <= p[p.length - 1][0]) p[p.length - 1] = q;
+    else p.push(q);
+  }
+  const n = p.length;
+  if (!n) return "";
+  if (n < 3) return nmcStepPath(p);
+  const h = [], s = [];
+  for (let i = 0; i < n - 1; i++) {
+    h.push(p[i + 1][0] - p[i][0]);
+    s.push((p[i + 1][1] - p[i][1]) / h[i]);
+  }
+  const m = new Array(n);
+  // Bords : pente du segment, |m| <= 2|s| reste dans la zone sans dépassement.
+  m[0] = s[0];
+  m[n - 1] = s[n - 2];
+  for (let i = 1; i < n - 1; i++) {
+    const a = s[i - 1], b = s[i];
+    if (a * b <= 0) { m[i] = 0; continue; }
+    const c = (a * h[i] + b * h[i - 1]) / (h[i - 1] + h[i]);
+    m[i] = Math.sign(a) * Math.min(Math.abs(a), Math.abs(b), Math.abs(c) / 2) * 2;
+  }
+  let out = `M${nmcF2(p[0][0])},${nmcF2(p[0][1])}`;
+  for (let i = 0; i < n - 1; i++) {
+    const k = h[i] / 3;
+    out +=
+      `C${nmcF2(p[i][0] + k)},${nmcF2(p[i][1] + m[i] * k)} ` +
+      `${nmcF2(p[i + 1][0] - k)},${nmcF2(p[i + 1][1] - m[i + 1] * k)} ` +
+      `${nmcF2(p[i + 1][0])},${nmcF2(p[i + 1][1])}`;
+  }
+  return out;
+}
 
 // Valeur de config remise dans le HTML de l'éditeur (attribut ou <textarea>) : échappée pour qu'elle ressorte à l'identique.
 function nmcEscAttr(v) { return String(v ?? '').replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
@@ -339,10 +429,21 @@ function nmcEscStr(s) {
   return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 }
+// format: markdown : la syntaxe markdown d'une valeur imprimée (texte d'entité) est masquée
+// par \x02NN jusqu'après nmcMarkdown, sinon un état « [x](https://…) » devient un lien.
+let _nmcMdOut = false;
+const NMC_MD_CH = "\\`*_~[]()#!-+";
+function nmcMdProtect(s) {
+  if (!_nmcMdOut) return s;
+  return s.replace(/\x02/g, "").replace(/&#\d+;|[\\`*_~[\]()#!+-]/g, (c) => (c.length > 1 ? c : "\x02" + String(NMC_MD_CH.indexOf(c)).padStart(2, "0")));
+}
+function nmcMdRestore(s) {
+  return s.replace(/\x02(\d\d)/g, (m, n) => NMC_MD_CH[+n] || "");
+}
 function nmcEscOut(v) {
   if (v instanceof NmcSafe) return v.s;
   if (_nmcRawOut) return nmcToStr(v);
-  return nmcEscStr(nmcToStr(v));
+  return nmcMdProtect(nmcEscStr(nmcToStr(v)));
 }
 
 // Variable inconnue : imprime "", fausse, `is defined` faux, remplacée par |default.
@@ -1805,7 +1906,7 @@ function nmcFilter(name, r, a, kw, E) {
       return _nmcOwn([r]);
     case "safe": return r instanceof NmcSafe ? r : new NmcSafe(nmcToStr(r));
     case "e": case "escape": case "forceescape":
-      return r instanceof NmcSafe && name !== "forceescape" ? r : new NmcSafe(nmcEscStr(nmcToStr(r)));
+      return r instanceof NmcSafe && name !== "forceescape" ? r : new NmcSafe(nmcMdProtect(nmcEscStr(nmcToStr(r))));
     case "urlencode":
       return nmcIsPlain(r) ? Object.keys(r).map((k) => encodeURIComponent(k) + "=" + encodeURIComponent(nmcToStr(r[k]))).join("&") : encodeURIComponent(str());
     case "tojson": case "to_json":
@@ -2327,7 +2428,7 @@ function nmcMarkdown(src) {
       new RegExp(NMC_SENT_CODE + "(\\d+)" + NMC_SENT_CODE, "g"),
       (m, n) =>
         "<code>" +
-        codes[+n].replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;") +
+        codes[+n].replace(/&(?!(?:amp|lt|gt|quot|#\d+);)/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;") +
         "</code>"
     );
     s = s.replace(new RegExp(NMC_SENT_ESC + "(\\d+)" + NMC_SENT_ESC, "g"), (m, n) => esc[+n]);
@@ -2358,7 +2459,7 @@ function nmcMarkdown(src) {
       i++;
       out.push(
         '<code style="display:block;white-space:pre-wrap;">' +
-          buf.join("\n").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;") +
+          buf.join("\n").replace(/&(?!(?:amp|lt|gt|quot|#\d+);)/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;") +
           "</code>"
       );
       continue;
@@ -2610,7 +2711,8 @@ const NMC_ALLOWED_SVG_ATTRS = new Set([
   "restart",
   "type",
 ]);
-const NMC_SAFE_SVG_HREF_RE = /^\/(local|www|api)\//i;
+// Mêmes préfixes que nmcSafeSrc : un <image href> SVG et un <img src> HTML ont la même surface.
+const NMC_SAFE_SVG_HREF_RE = /^\/(local|api|www|media|brand)\//i;
 const NMC_UNSAFE_STYLE_RE =
   /expression\s*\(|javascript\s*:|url\s*\(|@import|behavior\s*:|binding\s*:|moz-binding/i;
 const NMC_SAFE_CSS_URL_RE = /url\(\s*(['"]?)\/(local|api|www|media|brand)\/[^)'"\s]+\1\s*\)/gi;
@@ -2676,19 +2778,21 @@ function nmcMorphNode(from, to) {
   }
   for (let i = 0; i < to.attributes.length; i++) {
     const a = to.attributes[i];
-    if (from.getAttribute(a.name) !== a.value) from.setAttribute(a.name, a.value);
+    // xlink:href posé par setAttribute n'a pas de namespace et n'est pas lu par le navigateur.
+    if (from.getAttribute(a.name) !== a.value)
+      a.namespaceURI ? from.setAttributeNS(a.namespaceURI, a.name, a.value) : from.setAttribute(a.name, a.value);
   }
   nmcMorphChildren(from, to);
 }
+// Nombre d'enfants différent : les enfants communs sont patchés en place, seule la fin est
+// ajoutée ou retirée. Vider le parent relançait les animations de tous ses enfants.
 function nmcMorphChildren(from, to) {
   const fc = from.childNodes,
     tc = to.childNodes;
-  if (fc.length !== tc.length) {
-    from.innerHTML = "";
-    while (to.firstChild) from.appendChild(to.firstChild);
-    return;
-  }
-  for (let i = 0; i < fc.length; i++) {
+  const n = Math.min(fc.length, tc.length);
+  while (fc.length > tc.length) from.removeChild(from.lastChild);
+  while (tc.length > n) from.appendChild(tc[n]);
+  for (let i = 0; i < n; i++) {
     const f = fc[i],
       t = tc[i];
     if (f.nodeType !== t.nodeType || (f.nodeType === 1 && f.tagName !== t.tagName)) {
@@ -2927,7 +3031,35 @@ function nmcBuildConfig(raw) {
         .filter((h) => h && typeof h.entity === "string")
         .map((h) => ({ entity: h.entity, hours: parseFloat(h.hours) || 24, step: !!h.step }))
     : [];
+  nmcCssSafe(title, NMC_CSS_TITLE);
+  nmcCssSafe(body, NMC_CSS_BODY);
+  nmcCssSafe(shared, NMC_CSS_SHARED);
   return { mode, title, body, shared, debug, history };
+}
+
+// Valeurs de config interpolées dans les déclarations du <style> : une valeur invalide pour sa
+// propriété (`red;}:host{…}` créerait une règle) reprend son défaut.
+const NMC_CSS_TITLE = {
+  color: ["color", null], icon_color: ["color", null], glow_color: ["color", null],
+  gradient_from: ["color", null], gradient_to: ["color", null], text_shadow: ["text-shadow", null],
+  letter_spacing: ["letter-spacing", 0], font_weight: ["font-weight", 600],
+};
+const NMC_CSS_BODY = { color: ["color", null] };
+const NMC_CSS_SHARED = {
+  padding: ["padding", "8px 16px"], bg_color: ["background", null], bg_opacity: ["opacity", null],
+  border_color: ["border-color", null], border_width: ["border-width", null], border_style: ["border-style", "solid"],
+};
+function nmcCssOk(prop, v) {
+  if (typeof v === "number") return Number.isFinite(v);
+  if (typeof v !== "string" || /[<>{};]/.test(v)) return false;
+  // nombre nu (« 20 ») : le rendu le convertit en px
+  return /^\s*-?\d*\.?\d+\s*$/.test(v) || !!globalThis.CSS?.supports?.(prop, v);
+}
+function nmcCssSafe(sec, keys) {
+  for (const [k, [prop, def]] of Object.entries(keys))
+    if (sec[k] != null && sec[k] !== "" && !nmcCssOk(prop, sec[k])) sec[k] = def;
+  // nom de police : une apostrophe fermerait la chaîne CSS '…'
+  if (sec.font_family != null && !/^[\w \-]+$/.test(String(sec.font_family))) sec.font_family = null;
 }
 
 function nmcCollectDependencies(config) {
@@ -3337,7 +3469,7 @@ class NeonMarkdownCardEditor extends HTMLElement {
   _px(l, s, k, d = "") {
     const raw = this._get(s, k);
     const num = parseFloat(raw);
-    return `<div class="field"><label>${_t(l)}</label><div style="display:flex;gap:4px;align-items:center"><input type="number" data-section="${s}" data-key="${k}" data-px="1" value="${isNaN(num) ? "" : num}" placeholder="${d}" min="0" step="1" style="flex:1"/><span style="font-size:11px;color:var(--secondary-text-color)">px</span></div></div>`;
+    return `<div class="field"><label>${_t(l)}</label><div style="display:flex;gap:4px;align-items:center"><input type="number" data-section="${s}" data-key="${k}" data-px="1" value="${isNaN(num) ? "" : num}" placeholder="${nmcEscAttr(d)}" min="0" step="1" style="flex:1"/><span style="font-size:11px;color:var(--secondary-text-color)">px</span></div></div>`;
   }
   _select(l, s, k, opts) {
     const v = this._get(s, k);
@@ -3352,9 +3484,10 @@ class NeonMarkdownCardEditor extends HTMLElement {
   _color(l, s, k, d = "#ffffff") {
     const v = this._get(s, k) || "";
     const hex = /^#[0-9a-f]{6}$/i.test(v) ? v : "";
+    d = String(d ?? "#ffffff");
     const css = d.startsWith("#") ? "" : d;
     const fb = css ? "#ffffff" : d;
-    return `<div class="field"><label>${_t(l)}</label><div class="color-row"><input type="color" data-section="${s}" data-key="${k}" value="${hex || fb}" data-default="${fb}"${css ? ` data-css-default="${css}"` : ""} ${!hex ? 'style="opacity:0.4"' : ""}/><input type="text" data-section="${s}" data-key="${k}" value="${nmcEscAttr(v)}" placeholder="${_t('var(--primary-color) ou #hex')}"/></div></div>`;
+    return `<div class="field"><label>${_t(l)}</label><div class="color-row"><input type="color" data-section="${s}" data-key="${k}" value="${nmcEscAttr(hex || fb)}" data-default="${nmcEscAttr(fb)}"${css ? ` data-css-default="${nmcEscAttr(css)}"` : ""} ${!hex ? 'style="opacity:0.4"' : ""}/><input type="text" data-section="${s}" data-key="${k}" value="${nmcEscAttr(v)}" placeholder="${_t('var(--primary-color) ou #hex')}"/></div></div>`;
   }
   _number(l, s, k, mn = "0", mx = "100", st = "1") {
     return `<div class="field"><label>${_t(l)}</label><input type="number" data-section="${s}" data-key="${k}" value="${nmcEscAttr(this._get(s, k))}" min="${mn}" max="${mx}" step="${st}"/></div>`;
@@ -3583,9 +3716,13 @@ class NeonMarkdownCard extends HTMLElement {
     if (mode === "body" || mode === "both") {
       const el = this.shadowRoot.querySelector(".nmc-body");
       if (el) {
-        let rendered =
-          nmcParseTemplate(this._hass, c.body.content, { hist: this._histVars || {} }, errs) || "";
-        if (c.body.format === "markdown") rendered = nmcMarkdown(rendered);
+        const md = c.body.format === "markdown";
+        let rendered;
+        _nmcMdOut = md;
+        try {
+          rendered = nmcParseTemplate(this._hass, c.body.content, { hist: this._histVars || {} }, errs) || "";
+        } finally { _nmcMdOut = false; }
+        if (md) rendered = nmcMdRestore(nmcMarkdown(rendered));
         const frag = nmcSanitizeBody(rendered);
         if (errs && errs.length) {
           const uniq = [...new Set(errs)].slice(0, 12);
@@ -3616,6 +3753,16 @@ class NeonMarkdownCard extends HTMLElement {
     this._histBusy = true;
     this._histLast = Date.now();
     const generation = this._histGeneration;
+    // /api/history coûte ~1 s (bien plus pour un capteur bavard) : au premier rendu on montre la
+    // dernière série connue de ce navigateur, remplacée dès que la requête répond.
+    if (!this._histVars) {
+      const cached = {};
+      for (const hc of list) {
+        const c = nmcHistCacheGet(hc);
+        if (c) cached[hc.entity] = c;
+      }
+      if (Object.keys(cached).length) this._histVars = cached;
+    }
     const out = {};
     Promise.all(
       list.map(async (hc) => {
@@ -3661,6 +3808,8 @@ class NeonMarkdownCard extends HTMLElement {
                 `${(((p.t - t0) / (t1 - t0)) * 100).toFixed(1)},${(30 - ((p.v - mn) / span) * 30).toFixed(1)}`
             )
             .join(" ");
+          const xy = pts.map((p) => [((p.t - t0) / (t1 - t0)) * 100, 30 - ((p.v - mn) / span) * 30]);
+          const d = hc.step ? nmcStepPath(xy) : nmcMonotonePath(xy);
           // Repères toutes les 6 h sur l'heure locale ; marge 4 % aux bords, étiquette coupée
           // au-delà de 88 % pour ne pas chevaucher l'heure de fin.
           const ticks = [];
@@ -3677,6 +3826,7 @@ class NeonMarkdownCard extends HTMLElement {
           const de = new Date(t1);
           out[hc.entity] = {
             pts: coords,
+            d,
             ticks,
             end: `${String(de.getHours()).padStart(2, "0")}:${String(de.getMinutes()).padStart(2, "0")}`,
             min: mn,
@@ -3693,7 +3843,8 @@ class NeonMarkdownCard extends HTMLElement {
     ).then(() => {
       if (generation !== this._histGeneration) return;
       this._histBusy = false;
-      this._histVars = out;
+      this._histVars = Object.assign({}, this._histVars, out);
+      for (const hc of list) if (out[hc.entity]) nmcHistCacheSet(hc, out[hc.entity]);
       if (this.isConnected && this.shadowRoot) this._updateBody();
     });
   }
@@ -3928,7 +4079,9 @@ class NeonMarkdownCard extends HTMLElement {
           if (run) {
             e.stopImmediatePropagation();
             e.preventDefault();
-            this._hass?.callService("script", "turn_on", { entity_id: run.getAttribute("data-script") });
+            const sid = run.getAttribute("data-script");
+            if (!this._ctlInBody(sid)) return;
+            this._hass?.callService("script", "turn_on", { entity_id: sid });
             return;
           }
           // data-step="<entity_id>|<delta>" : tap → set_value(valeur + delta), borné aux attributs
