@@ -1,4 +1,4 @@
-/* ── neon-markdown-card v5.3.0 ──
+/* ── neon-markdown-card v5.3.1 ──
  * Header néon (repris de neon-header-card-v2) + BODY full HTML/Markdown/Jinja.
  *
  *   type: custom:neon-markdown-card
@@ -237,7 +237,7 @@
  *   Code markdown (`…`, ```) : une apostrophe ou un & d'entité ne s'affiche plus en &#39; / &amp;.
  */
 
-const NMC_VERSION = "5.3.0";
+const NMC_VERSION = "5.3.1";
 
 const nmcF2 = (n) => n.toFixed(2);
 
@@ -3051,7 +3051,7 @@ const NMC_CSS_SHARED = {
 };
 function nmcCssOk(prop, v) {
   if (typeof v === "number") return Number.isFinite(v);
-  if (typeof v !== "string" || /[<>{};]/.test(v)) return false;
+  if (typeof v !== "string" || /[<>{};]|\/\*|\*\//.test(v)) return false;
   // nombre nu (« 20 ») : le rendu le convertit en px
   return /^\s*-?\d*\.?\d+\s*$/.test(v) || !!globalThis.CSS?.supports?.(prop, v);
 }
