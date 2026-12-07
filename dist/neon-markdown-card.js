@@ -1,4 +1,4 @@
-/* ── neon-markdown-card v5.3.1 ──
+/* ── neon-markdown-card v5.3.2 ──
  * Header néon (repris de neon-header-card-v2) + BODY full HTML/Markdown/Jinja.
  *
  *   type: custom:neon-markdown-card
@@ -237,7 +237,7 @@
  *   Code markdown (`…`, ```) : une apostrophe ou un & d'entité ne s'affiche plus en &#39; / &amp;.
  */
 
-const NMC_VERSION = "5.3.1";
+const NMC_VERSION = "5.3.2";
 
 const nmcF2 = (n) => n.toFixed(2);
 
@@ -2717,8 +2717,23 @@ const NMC_UNSAFE_STYLE_RE =
   /expression\s*\(|javascript\s*:|url\s*\(|@import|behavior\s*:|binding\s*:|moz-binding/i;
 const NMC_SAFE_CSS_URL_RE = /url\(\s*(['"]?)\/(local|api|www|media|brand)\/[^)'"\s]+\1\s*\)/gi;
 
+// Le navigateur décode les échappements CSS avant de lire un nom de fonction : `u\72l(` est un url(),
+// `@\69mport` un @import. Les tests portent donc sur le texte décodé.
+function nmcCssUnescape(s) {
+  return s.replace(/\\([0-9a-fA-F]{1,6})[ \t\n\r\f]?|\\([^\n\r\f0-9a-fA-F])/g, (m, hex, ch) => {
+    if (!hex) return ch;
+    const cp = parseInt(hex, 16);
+    return String.fromCodePoint(cp === 0 || cp > 0x10ffff ? 0xfffd : cp);
+  });
+}
+// image-set("https://…") charge une URL sans écrire url( : ses chaînes suivent les mêmes préfixes.
+const NMC_IMAGE_SET_RE = /(?:-webkit-)?image-set\s*\(/i;
+const NMC_SAFE_CSS_STR_RE = /(['"])\/(local|api|www|media|brand)\/[^'"\s]+\1/gi;
+
 function nmcHasUnsafeStyle(styleStr) {
-  return NMC_UNSAFE_STYLE_RE.test(styleStr.replace(NMC_SAFE_CSS_URL_RE, ""));
+  const s = nmcCssUnescape(styleStr).replace(NMC_SAFE_CSS_URL_RE, "");
+  if (NMC_IMAGE_SET_RE.test(s) && /['"]/.test(s.replace(NMC_SAFE_CSS_STR_RE, ""))) return true;
+  return NMC_UNSAFE_STYLE_RE.test(s);
 }
 
 function nmcSanitizeStyle(styleStr) {
@@ -3048,6 +3063,7 @@ const NMC_CSS_BODY = { color: ["color", null] };
 const NMC_CSS_SHARED = {
   padding: ["padding", "8px 16px"], bg_color: ["background", null], bg_opacity: ["opacity", null],
   border_color: ["border-color", null], border_width: ["border-width", null], border_style: ["border-style", "solid"],
+  align_h: ["text-align", "left"],
 };
 function nmcCssOk(prop, v) {
   if (typeof v === "number") return Number.isFinite(v);
