@@ -1,4 +1,4 @@
-/* ── neon-markdown-card v5.3.3 ──
+/* ── neon-markdown-card v5.4.0 ──
  * Header néon (repris de neon-header-card-v2) + BODY full HTML/Markdown/Jinja.
  *
  *   type: custom:neon-markdown-card
@@ -237,7 +237,7 @@
  *   Code markdown (`…`, ```) : une apostrophe ou un & d'entité ne s'affiche plus en &#39; / &amp;.
  */
 
-const NMC_VERSION = "5.3.3";
+const NMC_VERSION = "5.4.0";
 
 const nmcF2 = (n) => n.toFixed(2);
 
@@ -500,9 +500,11 @@ function _nmcOwn(o) { _nmcOwned.add(o); return o; }
 // Conteneurs neufs rendus par un filtre/une méthode/une fonction : modifiables comme en Jinja.
 // Le contrôle « v !== src » écarte les filtres qui rendent leur entrée telle quelle (map sans argument).
 const NMC_FRESH_FILTERS = new Set(["slice", "batch", "reverse", "sort", "unique", "dictsort", "items", "groupby",
-  "map", "selectattr", "rejectattr", "select", "reject", "regex_findall", "from_json"]);
+  "map", "selectattr", "rejectattr", "select", "reject", "regex_findall", "from_json", "expand", "flatten", "union",
+  "intersect", "difference", "symmetric_difference", "combine"]);
 const NMC_FRESH_METHODS = new Set(["split", "rsplit", "splitlines", "items", "keys", "values"]);
-const NMC_FRESH_FUNCS = new Set(["range", "expand", "zip"]);
+const NMC_FRESH_FUNCS = new Set(["range", "expand", "zip", "tuple", "flatten", "union", "intersect",
+  "difference", "symmetric_difference", "combine"]);
 // Profondeur : slice/batch créent aussi les sous-listes ; from_json crée tout l'arbre.
 // groupby : seuls le groupe et sa liste sont neufs, la clé (grouper) peut venir d'une entité.
 const NMC_FRESH_DEPTH = { slice: 1, batch: 1, from_json: 64 };
@@ -630,45 +632,63 @@ function nmcIn(x, c) {
 
 /* ── États HA exposés comme dans Jinja : states.sensor.x.state, for s in states.light ── */
 const _nmcStWrap = new WeakMap();
-function nmcWrapState(s) {
+// format_state de HA : l'arrondi suit la précision d'affichage de l'entité, sensors seulement.
+function nmcFormatState(hass, s, rounded, withUnit) {
+  let v = s.state;
+  const reg = rounded && String(s.entity_id).startsWith("sensor.") && hass && hass.entities && hass.entities[s.entity_id];
+  const p = reg ? reg.display_precision : null;
+  if (typeof p === "number" && _nmcNumRe.test(v)) v = nmcNum(v).toFixed(Math.max(0, Math.min(100, p))).replace(/^-(0(?:\.0*)?)$/, "$1");
+  const unit = withUnit && s.attributes && s.attributes.unit_of_measurement;
+  return unit ? `${v} ${unit}` : v;
+}
+function nmcWrapState(s, hass) {
   if (!s || typeof s !== "object") return NMC_UNDEF;
-  let w = _nmcStWrap.get(s);
-  if (!w) {
+  let c = _nmcStWrap.get(s);
+  if (!c) {
     const eid = String(s.entity_id || "");
     const dot = eid.indexOf(".");
     const attrs = s.attributes || {};
-    w = {
+    const w = {
       entity_id: eid, state: s.state, attributes: attrs,
       last_changed: s.last_changed, last_updated: s.last_updated || s.last_changed,
       last_reported: s.last_reported || s.last_updated || s.last_changed,
       domain: eid.slice(0, dot), object_id: eid.slice(dot + 1),
       name: attrs.friendly_name != null ? attrs.friendly_name : eid.slice(dot + 1),
     };
-    _nmcStWrap.set(s, w);
+    Object.defineProperty(w, "state_with_unit", { get: () => nmcFormatState(c.hass, s, true, true) });
+    c = { w, hass };
+    _nmcStWrap.set(s, c);
   }
-  return w;
+  // La précision d'affichage peut changer sans que l'état change : toujours lire le hass courant.
+  c.hass = hass;
+  return c.w;
 }
 class NmcStatesRoot {
-  constructor(hass) { this.hass = hass; }
+  constructor(hass, deps) { this.hass = hass; this.deps = deps; }
   get(k) {
     k = nmcToStr(k);
-    if (k.includes(".")) return nmcWrapState(this.hass.states && this.hass.states[k]);
-    return new NmcDomain(this.hass, k);
+    if (!k.includes(".")) return new NmcDomain(this.hass, k, this.deps);
+    this.deps.ids.add(k);
+    return nmcWrapState(this.hass.states && this.hass.states[k], this.hass);
   }
   list() {
+    this.deps.all = true;
     const all = this.hass.states || {};
-    return Object.keys(all).sort().map((k) => nmcWrapState(all[k]));
+    return Object.keys(all).sort().map((k) => nmcWrapState(all[k], this.hass));
   }
 }
 class NmcDomain {
-  constructor(hass, domain) { this.hass = hass; this.domain = domain; this._l = null; }
+  constructor(hass, domain, deps) { this.hass = hass; this.domain = domain; this.deps = deps; this._l = null; }
   get(k) {
-    return nmcWrapState(this.hass.states && this.hass.states[this.domain + "." + nmcToStr(k)]);
+    const id = this.domain + "." + nmcToStr(k);
+    this.deps.ids.add(id);
+    return nmcWrapState(this.hass.states && this.hass.states[id], this.hass);
   }
   list() {
+    this.deps.domains.add(this.domain);
     if (!this._l) {
       const all = this.hass.states || {}, pre = this.domain + ".";
-      this._l = Object.keys(all).filter((k) => k.startsWith(pre)).sort().map((k) => nmcWrapState(all[k]));
+      this._l = Object.keys(all).filter((k) => k.startsWith(pre)).sort().map((k) => nmcWrapState(all[k], this.hass));
     }
     return this._l;
   }
@@ -1106,9 +1126,10 @@ function nmcEv(n, V, E) {
   switch (n.k) {
     case "lit": return n.v;
     case "name": {
+      if (n.v === "now_hour" || n.v === "now_minute") E.deps.time = true;
       const v = nmcLookupRaw(V, n.v);
       if (v !== undefined) return v;
-      if (n.v === "states") return E.root || (E.root = new NmcStatesRoot(E.hass));
+      if (n.v === "states") return E.root || (E.root = new NmcStatesRoot(E.hass, E.deps));
       if (Object.prototype.hasOwnProperty.call(NMC_CONSTS, n.v)) return NMC_CONSTS[n.v];
       return NMC_UNDEF;
     }
@@ -1291,32 +1312,63 @@ function nmcAsTimestamp(v, d) {
   }
   return d !== undefined ? d : 0;
 }
-// Algorithme get_age de HA (relative_time).
-function nmcRelTime(v) {
-  const dt = nmcToDT(v instanceof NmcSafe ? v.s : v, false);
-  if (!dt || typeof v === "number") return v;
-  const now = Date.now();
-  if (now < dt.ms) return v;
-  const fmt = (n, u) => (n === 1 ? `1 ${u}` : `${n} ${u}s`);
-  const total = Math.floor((now - dt.ms) / 1000);
-  let day = Math.floor(total / 86400), sec = total % 86400;
-  const year = Math.floor(day / 365);
-  day %= 365;
-  if (year > 0) return fmt(year, "year");
-  const month = Math.floor(day / 30);
-  day %= 30;
-  if (month > 0) return fmt(month, "month");
-  if (day > 0) return fmt(day, "day");
-  const hour = Math.floor(sec / 3600);
-  sec %= 3600;
-  if (hour > 0) return fmt(hour, "hour");
-  const minute = Math.floor(sec / 60);
-  if (minute > 0) return fmt(minute, "minute");
-  return fmt(sec % 60, "second");
+// Seule lecture de l'horloge par un template : la card se redessine alors chaque minute.
+function nmcNow(E) {
+  E.deps.time = true;
+  return Date.now();
+}
+// _get_timestring de HA : la dernière unité montrée est arrondie, avec report dans les unités
+// supérieures ; precision 0 = toutes les unités.
+function nmcTimestring(sec, precision) {
+  let t = nmcRoundEven(Math.abs(sec), 0);
+  if (!t) return "0 seconds";
+  const units = ["year", "month", "day", "hour", "minute", "second"];
+  const F = [31536000, 2592000, 86400, 3600, 60, 1];
+  const month = () => Math.floor((t % F[0]) / F[1]);
+  let rest = t, shown = 0;
+  for (const f of F) {
+    if (rest < f) continue;
+    if (++shown === precision) {
+      const before = month();
+      t += nmcRoundEven(rest / f, 0) * f - rest;
+      // 12 mois de 30 jours font moins d'un an : arrondir à 12 mois termine l'année.
+      if (month() >= 12 && (before < 12 || f === F[1])) t += F[0] - (t % F[0]);
+      break;
+    }
+    rest %= f;
+  }
+  const out = [];
+  for (let i = 0; i < F.length; i++) {
+    if (t < F[i]) continue;
+    const last = out.length + 1 === precision;
+    const n = last ? nmcRoundEven(t / F[i], 0) : Math.floor(t / F[i]);
+    out.push(`${n} ${units[i]}${n === 1 ? "" : "s"}`);
+    if (last) break;
+    t -= n * F[i];
+  }
+  return out.join(" ");
+}
+// relative_time / time_since (passé) et time_until (futur) : du mauvais côté, la valeur est rendue telle quelle.
+function nmcSince(v, precision, until, E) {
+  const dt = typeof v === "number" ? null : nmcToDT(v instanceof NmcSafe ? v.s : v, false);
+  if (!dt) return v;
+  const d = (nmcNow(E) - dt.ms) / 1000 * (until ? -1 : 1);
+  return d < 0 ? v : nmcTimestring(d, Math.trunc(nmcNum(precision)));
+}
+// parse_duration de HA : « [j ]HH:MM:SS » et ISO 8601 (PT1H30M). Le signe d'une durée au format horloge ne porte que sur l'heure.
+function nmcParseDuration(v) {
+  const s = nmcToStr(v), n = (x) => (x ? parseFloat(x.replace(",", ".")) : 0);
+  let m = /^(?:(-?\d+) (?:days?,? )?)?(-?)(?:(\d+):(?=\d+:\d+))?(?:(\d+):)?(\d+(?:[.,]\d+)?)$/.exec(s);
+  if (m) return new NmcTD(n(m[1]) * 86400 + (m[2] ? -1 : 1) * (n(m[3]) * 3600 + n(m[4]) * 60 + n(m[5])));
+  const N = "(\\d+(?:[.,]\\d+)?)";
+  m = new RegExp(`^([-+]?)P(?:${N}D)?(?:T(?:${N}H)?(?:${N}M)?(?:${N}S)?)?$`).exec(s);
+  return m ? new NmcTD((m[1] === "-" ? -1 : 1) * (n(m[2]) * 86400 + n(m[3]) * 3600 + n(m[4]) * 60 + n(m[5]))) : null;
 }
 function nmcStateObj(E, id) {
   if (id && typeof id === "object" && id.entity_id) id = id.entity_id;
-  return E.hass.states ? E.hass.states[nmcToStr(id)] : undefined;
+  id = nmcToStr(id);
+  E.deps.ids.add(id); // même absente : son apparition doit redessiner la card
+  return E.hass.states ? E.hass.states[id] : undefined;
 }
 function nmcExpand(args, E) {
   const seen = new Set(), out = [];
@@ -1329,7 +1381,7 @@ function nmcExpand(args, E) {
     seen.add(s.entity_id);
     const members = s.attributes && s.attributes.entity_id;
     if (Array.isArray(members) && depth < 8) members.forEach((m) => walk(m, depth + 1));
-    else out.push(nmcWrapState(s));
+    else out.push(nmcWrapState(s, E.hass));
   };
   args.forEach((a) => walk(a, 0));
   return out.sort((a, b) => (a.entity_id < b.entity_id ? -1 : 1));
@@ -1359,11 +1411,14 @@ function nmcFunc(name, a, kw, V, E) {
     }
     case "states": {
       const s = nmcStateObj(E, a[0]);
-      return s ? s.state : "";
+      if (!s) return "";
+      const unit = nmcTruthy(a.length > 2 ? a[2] : kw.with_unit);
+      const rnd = a.length > 1 ? a[1] : kw.rounded;
+      return nmcFormatState(E.hass, s, rnd === undefined ? unit : nmcTruthy(rnd), unit);
     }
     case "is_state": {
       const s = nmcStateObj(E, a[0]);
-      if (!s) return 0;
+      if (!s) return false;
       const w = a[1] instanceof NmcSafe ? a[1].s : a[1];
       return (Array.isArray(w) ? w.some((x) => nmcToStr(x) === s.state) : nmcToStr(w) === s.state) ? true : false;
     }
@@ -1381,8 +1436,8 @@ function nmcFunc(name, a, kw, V, E) {
       return !!(s && s.state !== "unknown" && s.state !== "unavailable");
     }
     case "as_timestamp": return nmcAsTimestamp(a[0], a.length > 1 ? a[1] : kw.default);
-    case "now": return new NmcDT(Date.now(), false);
-    case "utcnow": return new NmcDT(Date.now(), true);
+    case "now": return new NmcDT(nmcNow(E), false);
+    case "utcnow": return new NmcDT(nmcNow(E), true);
     case "as_datetime": {
       const dt = nmcToDT(a[0], false);
       return dt || (a.length > 1 ? a[1] : kw.default !== undefined ? kw.default : NMC_UNDEF);
@@ -1392,9 +1447,9 @@ function nmcFunc(name, a, kw, V, E) {
       return dt ? new NmcDT(dt.ms, false) : NMC_UNDEF;
     }
     case "today_at": {
-      const m = /^(\d{1,2}):(\d{2})(?::(\d{2}))?$/.exec(nmcToStr(a[0] == null || a[0] === NMC_UNDEF ? "00:00" : a[0]).trim());
-      if (!m) throw new Error(`today_at → ${_t("heure invalide")}`);
-      const d = new Date();
+      const m = /^(\d{1,2}):(\d{2})(?::(\d{2}))?$/.exec(nmcToStr(a[0] == null || a[0] === NMC_UNDEF || a[0] === "" ? "00:00" : a[0]).trim());
+      if (!m || +m[1] > 23 || +m[2] > 59 || +(m[3] || 0) > 59) throw new Error(`today_at → ${_t("heure invalide")}`);
+      const d = new Date(nmcNow(E));
       d.setHours(+m[1], +m[2], +(m[3] || 0), 0);
       return new NmcDT(d.getTime(), false);
     }
@@ -1404,17 +1459,17 @@ function nmcFunc(name, a, kw, V, E) {
       return new NmcTD((pos[0] || g("days")) * 86400 + (pos[1] || g("seconds")) + g("minutes") * 60 +
         g("hours") * 3600 + g("weeks") * 604800 + g("milliseconds") / 1000);
     }
-    case "relative_time": return nmcRelTime(a[0]);
     case "expand": return nmcExpand(a, E);
     case "iif": {
-      const t = a.length > 1 ? a[1] : 1, f = a.length > 2 ? a[2] : 0;
-      if (a.length > 3 && (a[0] == null || a[0] === NMC_UNDEF)) return a[3];
-      return nmcTruthy(a[0]) ? t : f;
+      const g = (i, k, d) => (a.length > i ? a[i] : kw[k] !== undefined ? kw[k] : d);
+      const none = g(3, "if_none", undefined);
+      if (none !== undefined && (a[0] == null || a[0] === NMC_UNDEF)) return none;
+      return nmcTruthy(a[0]) ? g(1, "if_true", true) : g(2, "if_false", false);
     }
     case "max":
     case "min": return nmcMinMax(name === "max", a);
     case "float": case "int": case "bool": case "string": case "str": case "list":
-    case "average":
+    case "clamp": case "is_number":
       return nmcFilter(name === "str" ? "string" : name, a[0], a.slice(1), kw, E);
     case "dict": {
       const o = {};
@@ -1426,13 +1481,16 @@ function nmcFunc(name, a, kw, V, E) {
     }
     case "namespace": return _nmcOwn(Object.assign({}, a[0] && nmcIsPlain(a[0]) ? a[0] : {}, kw));
     case "zip": {
-      const ls = a.map((x) => (Array.isArray(x) ? x : []));
+      const ls = a.map(_nmcSeq);
       const n = ls.length ? Math.min(...ls.map((x) => x.length)) : 0;
-      return Array.from({ length: n }, (_, i) => ls.map((x) => x[i]));
+      return Array.from({ length: n }, (_, i) => nmcTup(ls.map((x) => x[i])));
     }
+    case "tuple": return nmcTup(_nmcSeq(a[0]).slice());
+    case "urlencode": return nmcFilter("urlencode", nmcIsPlain(a[0]) ? a[0] : {}, [], {}, E);
     case "len": return nmcFilter("length", a[0], [], {}, E);
     case "abs": return Math.abs(nmcNum(a[0]));
   }
+  if (Object.prototype.hasOwnProperty.call(nmcDualFns, name)) return nmcDualFns[name](a, kw, E, name);
   if (Object.prototype.hasOwnProperty.call(nmcMathFns, name)) return _nmcFin(nmcMathFns[name](_nmcArgNum(a)));
   throw new Error(`${name}() → ${_t("fonction inconnue")}`);
 }
@@ -1627,6 +1685,140 @@ function nmcStrftime(d, fmt, lang, utc) {
   });
 }
 
+/* ── Fonctions HA appelables aussi en filtre : a[0] = la valeur filtrée ── */
+function _nmcBad(name) { return new Error(`${name} → ${_t("valeur invalide")}`); }
+// Nombre strict : null pour « unknown », une chaîne vide, une liste…
+function _nmcStrict(v) {
+  if (v instanceof NmcSafe) v = v.s;
+  if (typeof v === "boolean") return v ? 1 : 0;
+  const n = typeof v === "number" ? v : typeof v === "string" && _nmcNumRe.test(v) ? parseFloat(v) : NaN;
+  return isFinite(n) ? n : null;
+}
+function _nmcStrictAll(name, l) {
+  const o = l.map(_nmcStrict);
+  if (o.includes(null)) throw _nmcBad(name);
+  return o;
+}
+function _nmcIsSeq(v) { return Array.isArray(v) || nmcIsPlain(v) || v instanceof NmcDomain; }
+function _nmcPyMod(x, n) { return ((x % n) + n) % n; }
+// average / median / statistical_mode : une liste puis un défaut, ou les valeurs en arguments.
+function _nmcStat(a, kw, E, name) {
+  const v0 = a[0] instanceof NmcSafe ? a[0].s : a[0], one = _nmcIsSeq(v0) || typeof v0 === "string" || a.length < 2;
+  const l = one ? _nmcSeq(v0) : a, d = one && a.length > 1 ? a[1] : kw.default;
+  if (name === "statistical_mode") {
+    let best, top = 0;
+    for (const x of l) { const n = l.filter((y) => nmcEq(x, y)).length; if (n > top) { top = n; best = x; } }
+    if (top) return best;
+  } else {
+    const n = l.map(_nmcStrict);
+    if (n.length && !n.includes(null)) {
+      if (name !== "median") return n.reduce((x, y) => x + y, 0) / n.length;
+      n.sort((x, y) => x - y);
+      const h = n.length >> 1;
+      return n.length % 2 ? n[h] : (n[h - 1] + n[h]) / 2;
+    }
+    // Sans défaut, average reste tolérant : une valeur non numérique y compte pour 0.
+    if (d === undefined && name !== "median") return n.length ? n.reduce((x, y) => x + y, 0) / n.length : 0;
+  }
+  if (d !== undefined) return d;
+  throw _nmcBad(name);
+}
+function _nmcBits(a, kw, E, name) {
+  if (a.length !== 2) throw _nmcBad(name);
+  const [x, y] = _nmcStrictAll(name, a.slice(0, 2));
+  const p = BigInt(Math.trunc(x)), q = BigInt(Math.trunc(y)); // & | ^ de JS s'arrêtent à 32 bits
+  return Number(name === "bitwise_and" ? p & q : name === "bitwise_or" ? p | q : p ^ q);
+}
+function _nmcSets(a, kw, E, name) {
+  const v = [a[0], a.length > 1 ? a[1] : kw.other];
+  if (!v.every(_nmcIsSeq)) throw _nmcBad(name);
+  const [p, q] = v.map(_nmcSeq), out = [];
+  const isIn = (l, x) => l.some((y) => nmcEq(x, y));
+  const add = (l, ok) => { for (const x of l) if (ok(x) && !isIn(out, x)) out.push(x); };
+  if (name === "intersect") add(p, (x) => isIn(q, x));
+  else add(p, (x) => name === "union" || !isIn(q, x));
+  if (name === "union") add(q, () => true);
+  if (name === "symmetric_difference") add(q, (x) => !isIn(p, x));
+  return out;
+}
+function _nmcCombine(ds, deep) {
+  const o = {};
+  for (const d of ds) for (const k of Object.keys(d)) {
+    if (k === "__proto__") continue;
+    const own = Object.prototype.hasOwnProperty.call(o, k);
+    o[k] = deep && own && nmcIsPlain(o[k]) && nmcIsPlain(d[k]) ? _nmcCombine([o[k], d[k]], true) : d[k];
+  }
+  return o;
+}
+const _NMC_TRANSLIT = { "ß": "ss", "æ": "ae", "œ": "oe", "ø": "o", "ł": "l", "đ": "d", "ð": "d", "þ": "th", "ı": "i", "€": "eur", "°": "deg" };
+const nmcDualFns = {
+  relative_time: (a, kw, E) => nmcSince(a[0], 1, false, E),
+  time_since: (a, kw, E) => nmcSince(a[0], a.length > 1 ? a[1] : kw.precision ?? 1, false, E),
+  time_until: (a, kw, E) => nmcSince(a[0], a.length > 1 ? a[1] : kw.precision ?? 1, true, E),
+  timedelta_string: (a, kw) => (a[0] instanceof NmcTD
+    ? nmcTimestring(a[0].s, Math.trunc(nmcNum(a.length > 1 ? a[1] : kw.precision ?? 1))) : a[0]),
+  as_timedelta: (a) => (a[0] instanceof NmcTD ? a[0] : nmcParseDuration(a[0])),
+  average: _nmcStat, mean: _nmcStat, median: _nmcStat, statistical_mode: _nmcStat,
+  bitwise_and: _nmcBits, bitwise_or: _nmcBits, bitwise_xor: _nmcBits,
+  intersect: _nmcSets, difference: _nmcSets, union: _nmcSets, symmetric_difference: _nmcSets,
+  combine: (a, kw) => {
+    if (!a.length || !a.every(nmcIsPlain)) throw _nmcBad("combine");
+    return _nmcCombine(a, nmcTruthy(kw.recursive));
+  },
+  flatten: (a, kw) => {
+    if (!_nmcIsSeq(a[0])) throw _nmcBad("flatten");
+    const lv = a.length > 1 ? a[1] : kw.levels, out = [];
+    const walk = (l, n) => {
+      for (const x of l) {
+        if (Array.isArray(x) && n > 0) walk(x, n - 1);
+        else if (out.length < NMC_MAX_TEMPLATE_ITERATIONS) out.push(x);
+      }
+    };
+    walk(_nmcSeq(a[0]), lv == null ? 64 : nmcNum(lv));
+    return out;
+  },
+  wrap: (a, kw) => {
+    const [v, lo, hi] = _nmcStrictAll("wrap", [a[0], a[1] ?? kw.min_value, a[2] ?? kw.max_value]);
+    return _nmcFin(hi === lo ? lo : _nmcPyMod(v - lo, hi - lo) + lo);
+  },
+  remap: (a, kw) => {
+    const [v0, i0, i1, o0, o1] = _nmcStrictAll("remap",
+      ["value", "in_min", "in_max", "out_min", "out_max"].map((k, i) => (a.length > i ? a[i] : kw[k])));
+    const edges = kw.edges === undefined ? "none" : nmcToStr(kw.edges), size = i1 - i0;
+    const steps = Math.max(0, Math.trunc(nmcNum(kw.steps ?? 0)));
+    if (!["none", "clamp", "wrap", "mirror"].includes(edges) || size === 0) throw _nmcBad("remap");
+    let v = v0;
+    if (edges === "clamp") v = Math.max(Math.min(i0, i1), Math.min(Math.max(i0, i1), v));
+    else if (edges === "wrap") v = _nmcPyMod(v - i0, size) + i0;
+    else if (edges === "mirror") {
+      const n = Math.floor((v - i0) / size), pos = v - i0 - n * size;
+      v = i0 + (n % 2 ? size - pos : pos);
+    }
+    if (!steps && i0 === o0 && i1 === o1) return v;
+    let t = (v - i0) / size;
+    if (steps) t = nmcRoundEven(t * steps, 0) / steps;
+    const out = o0 + t * (o1 - o0);
+    return _nmcFin(edges === "clamp" ? Math.max(Math.min(o0, o1), Math.min(Math.max(o0, o1), out)) : out);
+  },
+  slugify: (a, kw) => {
+    const sep = nmcToStr(a.length > 1 ? a[1] : kw.separator ?? "_");
+    if (a[0] == null || a[0] === NMC_UNDEF || a[0] === "") return "";
+    const t = nmcToStr(a[0]).toLowerCase().replace(/[ßæœøłđðþı€°]/g, (c) => _NMC_TRANSLIT[c]).normalize("NFKD")
+      .replace(/[\u0300-\u036f]/g, "").replace(/(\d),(?=\d)/g, "$1").replace(/[^a-z0-9]+/g, " ").trim();
+    return t ? t.split(" ").join(sep) : "unknown";
+  },
+  typeof: (a) => {
+    const v = a[0];
+    if (v === NMC_UNDEF) return "LoggingUndefined";
+    if (v == null) return "NoneType";
+    if (Array.isArray(v)) return v[NMC_TUPLE] ? "tuple" : "list";
+    if (typeof v === "number") return Number.isInteger(v) ? "int" : "float";
+    if (typeof v === "boolean") return "bool";
+    if (v instanceof NmcDT) return "datetime";
+    if (v instanceof NmcTD) return "timedelta";
+    return typeof v === "string" || v instanceof NmcSafe ? "str" : "dict";
+  },
+};
 const nmcMathFns = {
   log:   (a) => (a[1] ? Math.log(a[0]) / Math.log(a[1]) : (a[0] > 0 ? Math.log(a[0]) : 0)), // log(x) = ln ; log(x,b) = base b
   ln:    (a) => (a[0] > 0 ? Math.log(a[0]) : 0),
@@ -1726,10 +1918,11 @@ function nmcFilter(name, r, a, kw, E) {
       return Math.abs(v) < 1e21 ? v.toFixed(Math.max(0, Math.min(100, n))) : v;
     }
     case "float": {
-      const n = typeof r === "number" ? r : parseFloat(r instanceof NmcSafe ? r.s : r);
+      const n = typeof r === "number" || typeof r === "boolean" ? Number(r) : parseFloat(r instanceof NmcSafe ? r.s : r);
       return isNaN(n) ? arg(0, "default", 0) : n;
     }
     case "int": {
+      if (typeof r === "boolean") return r ? 1 : 0;
       if (typeof r === "number") return isFinite(r) ? Math.trunc(r) : arg(0, "default", 0);
       const base = Math.trunc(nmcNum(arg(1, "base", 10))) || 10;
       const s = nmcToStr(r).trim();
@@ -1752,7 +1945,11 @@ function nmcFilter(name, r, a, kw, E) {
       if (!isNaN(hi) && n > hi) n = hi;
       return n;
     }
-    case "multiply": return _nmcFin(nmcNum(r) * nmcNum(a0));
+    case "add": case "multiply": {
+      const d = arg(1, "default", undefined), by = arg(0, "amount", 0);
+      if (d !== undefined && (_nmcStrict(r) == null || _nmcStrict(by) == null)) return d;
+      return _nmcFin(name === "add" ? nmcNum(r) + nmcNum(by) : nmcNum(r) * nmcNum(by));
+    }
     case "format": return nmcPrintf(r, a.length ? a : Object.values(kw));
     case "zfill": {
       const w = Math.trunc(nmcNum(a0)), s = str();
@@ -1841,10 +2038,6 @@ function nmcFilter(name, r, a, kw, E) {
       const f = _nmcKey(arg(0, "attribute", null));
       return _nmcSeq(r).reduce((s, x) => s + nmcNum(f(x)), nmcNum(arg(1, "start", 0)));
     }
-    case "average": case "mean": {
-      const s = _nmcSeq(r).map(nmcNum);
-      return s.length ? s.reduce((x, y) => x + y, 0) / s.length : a.length ? a0 : 0;
-    }
     case "min": case "max": {
       const s = _nmcSeq(r), f = _nmcKey(kw.attribute);
       if (!s.length) return NMC_UNDEF;
@@ -1888,7 +2081,7 @@ function nmcFilter(name, r, a, kw, E) {
         return s.map((x) => { const v = f(x); return v === NMC_UNDEF && kw.default !== undefined ? kw.default : v; });
       }
       if (!a.length) return s;
-      return s.map((x) => nmcFilter(nmcToStr(a0), x, a.slice(1), {}, E));
+      return s.map((x) => nmcFilter(nmcToStr(a0), x, a.slice(1), kw, E));
     }
     case "selectattr": case "rejectattr": case "select": case "reject": {
       const isAttr = name.endsWith("attr"), keep = name.startsWith("select");
@@ -1907,8 +2100,11 @@ function nmcFilter(name, r, a, kw, E) {
     case "safe": return r instanceof NmcSafe ? r : new NmcSafe(nmcToStr(r));
     case "e": case "escape": case "forceescape":
       return r instanceof NmcSafe && name !== "forceescape" ? r : new NmcSafe(nmcMdProtect(nmcEscStr(nmcToStr(r))));
-    case "urlencode":
-      return nmcIsPlain(r) ? Object.keys(r).map((k) => encodeURIComponent(k) + "=" + encodeURIComponent(nmcToStr(r[k]))).join("&") : encodeURIComponent(str());
+    case "urlencode": {
+      const q = (x) => encodeURIComponent(nmcToStr(x)).replace(/[!'()*]/g, (c) => "%" + c.charCodeAt(0).toString(16).toUpperCase());
+      const qs = (x) => q(x).replace(/%20/g, "+");
+      return nmcIsPlain(r) ? Object.keys(r).map((k) => qs(k) + "=" + qs(r[k])).join("&") : q(r).replace(/%2F/g, "/");
+    }
     case "tojson": case "to_json":
       return new NmcSafe(nmcToJson(r, 0).replace(/</g, "\\u003c").replace(/>/g, "\\u003e").replace(/&/g, "\\u0026").replace(/'/g, "\\u0027"));
     case "from_json":
@@ -1948,10 +2144,31 @@ function nmcFilter(name, r, a, kw, E) {
       return nmcStrftime(new Date(ts * 1000), nmcToStr(arg(0, "format_string", "%Y-%m-%d %H:%M:%S")), E.hass.language, utc);
     }
     case "as_timestamp": return nmcAsTimestamp(r, a.length ? a0 : kw.default);
+    case "states": case "state_attr": case "is_state": case "is_state_attr": case "has_value": case "expand":
+    case "iif": case "today_at":
+      return nmcFunc(name, [r].concat(a), kw, null, E);
+    case "is_defined":
+      if (r === NMC_UNDEF) throw _nmcBad("|is_defined");
+      return r;
+    case "ordinal": {
+      const t = str();
+      if (!/\d$/.test(t)) throw _nmcBad("|ordinal");
+      return t + (/1[1-3]$/.test(t) ? "th" : { 1: "st", 2: "nd", 3: "rd" }[t.slice(-1)] || "th");
+    }
+    case "ord": return str().length ? str().codePointAt(0) : NMC_UNDEF;
+    case "base64_encode": return btoa(Array.from(new TextEncoder().encode(str()), (b) => String.fromCharCode(b)).join(""));
+    case "base64_decode": return new TextDecoder().decode(Uint8Array.from(atob(str()), (c) => c.charCodeAt(0)));
+    case "filesizeformat": {
+      const bin = nmcTruthy(arg(0, "binary", false)), base = bin ? 1024 : 1000, n = nmcNum(r);
+      if (n === 1) return "1 Byte";
+      if (n < base) return `${Math.trunc(n)} Bytes`;
+      const i = Math.min(8, Math.max(1, Math.floor(Math.log(n) / Math.log(base) + 1e-12)));
+      return `${(n / Math.pow(base, i)).toFixed(1)} ${"kMGTPEZY"[i - 1]}${bin ? "iB" : "B"}`.replace(bin ? " k" : "", bin ? " K" : "");
+    }
     case "as_datetime": { const dt = nmcToDT(r, false); return dt || (a.length ? a0 : NMC_UNDEF); }
     case "as_local": { const dt = nmcToDT(r, false); return dt ? new NmcDT(dt.ms, false) : NMC_UNDEF; }
-    case "relative_time": return nmcRelTime(r);
   }
+  if (Object.prototype.hasOwnProperty.call(nmcDualFns, name)) return nmcDualFns[name]([r].concat(a), kw, E, name);
   if (Object.prototype.hasOwnProperty.call(nmcMathFns, name)) return _nmcFin(nmcMathFns[name]([nmcNum(r)].concat(_nmcArgNum(a))));
   throw new Error(`|${name} → ${_t("filtre inconnu")}`);
 }
@@ -1965,11 +2182,14 @@ function nmcTest(name, v, a, kw, E) {
     case "none": return u === null || u === NMC_UNDEF || u === "" || u === "None" || u === "none" || u === "unknown" || u === "unavailable";
     case "number": return typeof u === "number" ? isFinite(u) : typeof u === "string" && !isNaN(parseFloat(u)) && isFinite(u);
     case "is_number": return typeof u === "number" ? isFinite(u) : typeof u === "string" && _nmcNumRe.test(u.trim());
-    case "string": return typeof u === "string";
+    case "string": case "string_like": return typeof u === "string";
     case "mapping": return nmcIsPlain(u);
     case "iterable": return Array.isArray(u) || typeof u === "string" || nmcIsPlain(u) || u instanceof NmcDomain || u instanceof NmcStatesRoot;
     case "sequence": return Array.isArray(u) || typeof u === "string" || nmcIsPlain(u);
-    case "list": return Array.isArray(u);
+    case "list": return Array.isArray(u) && !u[NMC_TUPLE];
+    case "tuple": return Array.isArray(u) && !!u[NMC_TUPLE];
+    case "timedelta": return u instanceof NmcTD;
+    case "is_state": case "is_state_attr": case "has_value": return nmcFunc(name, [u].concat(a), kw, null, E);
     case "boolean": return typeof u === "boolean";
     case "true": return u === true;
     case "false": return u === false;
@@ -2157,9 +2377,27 @@ function nmcMacroScope(vars) {
   }
   return root;
 }
-function nmcNewCtx(hass, errs) {
+/* ── Dépendances relevées PENDANT le rendu (RenderInfo de HA) : tout ce que le template a lu,
+ *    y compris un id calculé, et rien d'autre. Relevées à chaque rendu, une branche {% if %}
+ *    pouvant en lire d'autres. ── */
+function nmcNewDeps() {
+  return { ids: new Set(), domains: new Set(), all: false, time: false };
+}
+function nmcDepsChanged(deps, prevHass, nextHass) {
+  if (!deps || !prevHass) return true;
+  const a = prevHass.states || {}, b = nextHass.states || {};
+  if (a === b) return false;
+  if (deps.all) return true;
+  for (const id of deps.ids) if (a[id] !== b[id]) return true;
+  if (!deps.domains.size) return false;
+  const watched = (id) => deps.domains.has(id.slice(0, id.indexOf(".")));
+  for (const id in b) if (a[id] !== b[id] && watched(id)) return true;
+  for (const id in a) if (!(id in b) && watched(id)) return true;
+  return false;
+}
+function nmcNewCtx(hass, errs, deps) {
   const ctx = { chars: 0, iterations: 0, depth: 0, truncated: false, warned: new Set(), brk: null };
-  ctx.E = { hass, errs, ctx, root: null, warn: (m) => {
+  ctx.E = { hass, errs, ctx, deps: deps || nmcNewDeps(), root: null, warn: (m) => {
     if (errs && !ctx.warned.has(m)) { ctx.warned.add(m); errs.push(m); }
   } };
   return ctx;
@@ -2351,7 +2589,7 @@ function _nmcCached(key, build) {
   }
   return v;
 }
-function nmcParseTemplate(hass, text, vars, errs) {
+function nmcParseTemplate(hass, text, vars, errs, deps) {
   if (!hass || !text || typeof text !== "string") return text;
   const d = new Date();
   vars = vars || {};
@@ -2363,14 +2601,14 @@ function nmcParseTemplate(hass, text, vars, errs) {
   nmcInitSharedMacros();
   Object.assign(vars, NMC_SHARED_MACRO_DEFS);
   const nodes = _nmcCached(text, () => nmcCompile(text));
-  return nmcRenderNodes(nodes, hass, vars, errs).trim();
+  return nmcRenderNodes(nodes, hass, vars, errs, nmcNewCtx(hass, errs, deps)).trim();
 }
 
 // Titre : posé par textContent, qui ne crée jamais de balise ; l'échapper afficherait &amp;.
-function nmcParseTemplateText(hass, text, vars, errs) {
+function nmcParseTemplateText(hass, text, vars, errs, deps) {
   const prev = _nmcRawOut;
   _nmcRawOut = true;
-  try { return nmcParseTemplate(hass, text, vars, errs); }
+  try { return nmcParseTemplate(hass, text, vars, errs, deps); }
   finally { _nmcRawOut = prev; }
 }
 
@@ -3078,44 +3316,6 @@ function nmcCssSafe(sec, keys) {
   if (sec.font_family != null && !/^[\w \-]+$/.test(String(sec.font_family))) sec.font_family = null;
 }
 
-function nmcCollectDependencies(config) {
-  const ids = new Set();
-  let dynamic = false;
-  const scan = (text) => {
-    if (typeof text !== "string") return;
-    const aliases = {};
-    const aliasRe = /\{%\s*set\s+([a-zA-Z_]\w*)\s*=\s*['"]([^'"]+)['"]\s*%\}/g;
-    let aliasMatch;
-    while ((aliasMatch = aliasRe.exec(text)) !== null) aliases[aliasMatch[1]] = aliasMatch[2];
-    const calls = text.match(/\b(?:states|is_state|state_attr|is_state_attr|has_value)\s*\(/g) || [];
-    const entityRe = /\b(?:states|is_state|state_attr|is_state_attr|has_value)\(\s*([^,)\s]+)/g;
-    let m;
-    while ((m = entityRe.exec(text)) !== null) {
-      const unquoted = m[1].replace(/^['"]|['"]$/g, "");
-      ids.add(aliases[unquoted] || unquoted);
-    }
-    // states.domaine.objet : forme attribut, lue elle aussi par le moteur
-    const attrRe = /\bstates\.([a-z_][a-z0-9_]*)\.([a-z0-9_]+)/g;
-    while ((m = attrRe.exec(text)) !== null) ids.add(m[1] + "." + m[2]);
-    // états énumérés (states.sensor, states[...], expand, « in states ») : liste inconnue d'avance
-    if (/\bstates\s*\[|\bexpand\s*\(|\bin\s+states\b|\bstates\s*\|/.test(text) ||
-        /\bstates\.[a-z_][a-z0-9_]*(?![a-z0-9_.])/.test(text)) dynamic = true;
-    const unresolved = [...ids].some((entity) => !/^[-a-zA-Z0-9_]+\.[-a-zA-Z0-9_]+$/.test(entity));
-    if (calls.length && unresolved) dynamic = true;
-  };
-  scan(config?.title?.text);
-  scan(config?.body?.content);
-  return { ids, dynamic };
-}
-
-function nmcDependenciesChanged(info, previousHass, nextHass) {
-  if (!previousHass || info?.dynamic) return true;
-  for (const entity of info?.ids || []) {
-    if (previousHass.states?.[entity] !== nextHass.states?.[entity]) return true;
-  }
-  return false;
-}
-
 function nmcRnd(min, max, dec = 2) {
   return +(Math.random() * (max - min) + min).toFixed(dec);
 }
@@ -3607,7 +3807,8 @@ class NeonMarkdownCard extends HTMLElement {
     this._histLast = 0;
     this._histBusy = false;
     this._histGeneration = 0;
-    this._dependencyInfo = { ids: new Set(), dynamic: true };
+    this._deps = null;
+    this._tickId = null;
     this._lastHass = null;
     this._forceUpdate = true;
   }
@@ -3639,7 +3840,7 @@ class NeonMarkdownCard extends HTMLElement {
       this._histBusy = false;
     }
     this._config = newConfig;
-    this._dependencyInfo = nmcCollectDependencies(newConfig);
+    this._deps = null;
     this._forceUpdate = true;
     this._renderKey = newKey;
     this._rendered = false;
@@ -3651,7 +3852,7 @@ class NeonMarkdownCard extends HTMLElement {
   }
   set hass(h) {
     _setLang(h); if (this._lg !== _lang) { this._lg = _lang; this._forceUpdate = true; }
-    const shouldUpdate = this._forceUpdate || nmcDependenciesChanged(this._dependencyInfo, this._lastHass, h);
+    const shouldUpdate = this._forceUpdate || nmcDepsChanged(this._deps, this._lastHass, h);
     this._hass = h;
     this._lastHass = h;
     if (!this._config) return;
@@ -3666,11 +3867,25 @@ class NeonMarkdownCard extends HTMLElement {
     } // FIX leak : cleanup avant re-render
     if (!shouldUpdate) return;
     this._forceUpdate = false;
+    this._scheduleUpdate();
+  }
+  _scheduleUpdate() {
     if (this._rafId) return;
     this._rafId = requestAnimationFrame(() => {
       this._rafId = 0;
       this._updateBody();
     });
+  }
+  // Template qui lit l'heure : un rendu au changement de minute. Passe par rAF, donc en pause
+  // tant que la page est cachée ; réarmé par le rendu lui-même.
+  _armTick() {
+    clearTimeout(this._tickId);
+    this._tickId = null;
+    if (!this._deps?.time || !this.isConnected) return;
+    this._tickId = setTimeout(() => {
+      this._tickId = null;
+      this._scheduleUpdate();
+    }, 60050 - (Date.now() % 60000));
   }
   getGridOptions() { return { columns: 12, min_columns: 3 }; }
   getCardSize() {
@@ -3679,6 +3894,8 @@ class NeonMarkdownCard extends HTMLElement {
   }
 
   _cleanup() {
+    clearTimeout(this._tickId);
+    this._tickId = null;
     if (this._ac) {
       this._ac.abort();
       this._ac = null;
@@ -3721,6 +3938,15 @@ class NeonMarkdownCard extends HTMLElement {
 
   _updateBody() {
     if (!this.shadowRoot || !this._config) return;
+    const deps = nmcNewDeps();
+    try {
+      this._paint(deps);
+    } finally {
+      this._deps = deps;
+      this._armTick();
+    }
+  }
+  _paint(deps) {
     const c = this._config,
       mode = c.mode;
     const errs = c.debug ? [] : null;
@@ -3728,7 +3954,7 @@ class NeonMarkdownCard extends HTMLElement {
       const el = this.shadowRoot.querySelector(".nmc-title");
       if (el)
         el.textContent =
-          nmcParseTemplateText(this._hass, c.title.text, { hist: this._histVars || {} }, errs) || "";
+          nmcParseTemplateText(this._hass, c.title.text, { hist: this._histVars || {} }, errs, deps) || "";
     }
     if (mode === "body" || mode === "both") {
       const el = this.shadowRoot.querySelector(".nmc-body");
@@ -3737,7 +3963,7 @@ class NeonMarkdownCard extends HTMLElement {
         let rendered;
         _nmcMdOut = md;
         try {
-          rendered = nmcParseTemplate(this._hass, c.body.content, { hist: this._histVars || {} }, errs) || "";
+          rendered = nmcParseTemplate(this._hass, c.body.content, { hist: this._histVars || {} }, errs, deps) || "";
         } finally { _nmcMdOut = false; }
         if (md) rendered = nmcMdRestore(nmcMarkdown(rendered));
         const frag = nmcSanitizeBody(rendered);
@@ -4073,11 +4299,7 @@ class NeonMarkdownCard extends HTMLElement {
     if (!this._ro && window.ResizeObserver) {
       this._ro = new ResizeObserver((entries) => {
         for (const e of entries) if (e.contentRect.width === 0) return;
-        if (this._rafId) return;
-        this._rafId = requestAnimationFrame(() => {
-          this._rafId = 0;
-          this._updateBody();
-        });
+        this._scheduleUpdate();
       });
       this._ro.observe(card);
     }
@@ -4208,8 +4430,8 @@ const NMC_TEST_API = {
   nmcApplyFilters,
   nmcParseTemplate,
   nmcParseTemplateText,
-  nmcCollectDependencies,
-  nmcDependenciesChanged,
+  nmcNewDeps,
+  nmcDepsChanged,
   NeonMarkdownCard,
 };
 if (typeof window !== "undefined" && window.__NMC_TEST_MODE__) window.__NMC_TEST_API__ = NMC_TEST_API;
