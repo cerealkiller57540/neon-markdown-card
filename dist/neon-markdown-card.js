@@ -1,4 +1,4 @@
-/* ── neon-markdown-card v5.3.2 ──
+/* ── neon-markdown-card v5.3.3 ──
  * Header néon (repris de neon-header-card-v2) + BODY full HTML/Markdown/Jinja.
  *
  *   type: custom:neon-markdown-card
@@ -237,7 +237,7 @@
  *   Code markdown (`…`, ```) : une apostrophe ou un & d'entité ne s'affiche plus en &#39; / &amp;.
  */
 
-const NMC_VERSION = "5.3.2";
+const NMC_VERSION = "5.3.3";
 
 const nmcF2 = (n) => n.toFixed(2);
 
@@ -3369,7 +3369,8 @@ class NeonMarkdownCardEditor extends HTMLElement {
     if (!this.isConnected) return null;
     try {
       const probe = document.createElement("span");
-      probe.style.cssText = `color:${css};position:absolute;left:-9999px;top:-9999px`;
+      probe.style.cssText = 'position:absolute;left:-9999px;top:-9999px';
+      probe.style.color = css;
       this.appendChild(probe);
       const rgb = getComputedStyle(probe).color;
       probe.remove();
