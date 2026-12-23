@@ -1,4 +1,4 @@
-/* ── neon-markdown-card v5.4.0 ──
+/* ── neon-markdown-card v5.4.1 ──
  * Header néon (repris de neon-header-card-v2) + BODY full HTML/Markdown/Jinja.
  *
  *   type: custom:neon-markdown-card
@@ -235,9 +235,16 @@
  *   (`red;}` ne crée plus de règle) ; nom de police limité à lettres, chiffres, espace, tiret.
  *   Éditeur : les valeurs par défaut des champs couleur et px sont échappées.
  *   Code markdown (`…`, ```) : une apostrophe ou un & d'entité ne s'affiche plus en &#39; / &amp;.
+ * ── v5.4.1 (23/12/2026) ──
+ *   spark() trace hist['x'].d (courbe lissée ; marches droites avec step: true).
+ *   history sans step : la dernière valeur est tracée jusqu'à maintenant, sauf capteur muet ; le
+ *   sous-échantillonnage garde le dernier point ; hours > 24 couvre toute la fenêtre (end_time) ;
+ *   n ne compte que les mesures.
+ *   Éditeur : le corps s'écrit dans l'éditeur de code de HA (Jinja coloré, complétion des entités
+ *   et des icônes), zone de texte en repli.
  */
 
-const NMC_VERSION = "5.4.0";
+const NMC_VERSION = "5.4.1";
 
 const nmcF2 = (n) => n.toFixed(2);
 
@@ -328,7 +335,7 @@ const NMC_MAX_TEMPLATE_DEPTH = 32;
 // tuile(l, v, u, c, e, p=none) : tuile holo (grille teintee, 4 equerres) label/valeur/unite/couleur/entite. p optionnel (0-100) = barre de niveau,
 // a borner par l'appelant ; absent = pas de barre. Pure emission de texte.
 // spark(hh, ent, label, hex, rgba) : motif de sparkline 24h (legende min/max/n pts +
-// <svg> a 2 <polyline>, aire + trait). hh = l'objet hist['entity_id'] deja construit par
+// <svg> a 2 <path>, aire + trait). hh = l'objet hist['entity_id'] deja construit par
 // la card (expose .min/.max/.n/.pts), disponible tel quel via {% set hh = hist['x'] %}.
 // hex et rgba restent deux parametres distincts : le moteur n'expose aucune conversion
 // hex->rgb native, donc rgba doit etre fourni separement. A appeler TOUJOURS a
@@ -346,8 +353,8 @@ const NMC_SHARED_MACROS_SRC = `
 {% macro spark(hh, ent, label, hex, rgba) %}<div class="sec" style="margin-top:12px;">{{ label }} — 24H — min {{ hh.min|round(1) }} · max {{ hh.max|round(1) }} · {{ hh.n }} pts</div>
   <svg viewBox="0 0 100 30" preserveAspectRatio="none" style="width:100%;height:36px;display:block;" data-entity="{{ ent }}">
     {% for t in hh.ticks %}{% if t.m %}<line x1="{{ t.x }}" y1="0" x2="{{ t.x }}" y2="30" stroke="rgba(160,180,200,.35)" stroke-width="1" vector-effect="non-scaling-stroke"/>{% else %}<line x1="{{ t.x }}" y1="0" x2="{{ t.x }}" y2="30" stroke="rgba(160,180,200,.18)" stroke-width="1" stroke-dasharray="2 2" vector-effect="non-scaling-stroke"/>{% endif %}{% endfor %}
-    <polyline points="0,30 {{ hh.pts }} 100,30" fill="rgba({{ rgba }},.09)" stroke="none"/>
-    <polyline points="{{ hh.pts }}" fill="none" stroke="{{ hex }}" stroke-width="1" vector-effect="non-scaling-stroke" style="filter:drop-shadow(0 0 3px {{ hex }});"/>
+    <path d="{{ hh.d }} L100,30 L0,30 Z" fill="rgba({{ rgba }},.09)" stroke="none"/>
+    <path d="{{ hh.d }}" fill="none" stroke="{{ hex }}" stroke-width="1" vector-effect="non-scaling-stroke" style="filter:drop-shadow(0 0 3px {{ hex }});"/>
   </svg>
   <div style="position:relative;height:11px;margin-top:2px;font-size:8px;line-height:11px;letter-spacing:1px;color:rgba(160,180,200,.6);">{% for t in hh.ticks %}{% if t.lab %}<span style="position:absolute;left:{{ t.x }}%;transform:translateX(-50%);{% if t.m %}color:rgba(200,215,230,.85);{% endif %}">{{ t.l }}</span>{% endif %}{% endfor %}<span style="position:absolute;right:0;color:{{ hex }};">{{ hh.end }}</span></div>{% endmacro %}
 `;
@@ -3530,7 +3537,11 @@ class NeonMarkdownCardEditor extends HTMLElement {
         label { display:block; font-size:11px; color:var(--ned-label); margin-bottom:3px; }
         input[type=text],input[type=number],select,textarea { width:100%; box-sizing:border-box; padding:6px 8px; border-radius:6px; border:1px solid var(--ned-line); background:var(--card-background-color); color:var(--primary-text-color); font-size:12px; }
         textarea { resize:vertical; min-height:48px; font-family:'Share Tech Mono',monospace; }
-        textarea.body { min-height:160px; }
+        textarea.body { min-height:160px; height:var(--code-mirror-height); }
+        .code { --code-mirror-height:max(240px, calc(100vh - 470px)); }
+        /* sous 1000px, HA met la preview sous l'éditeur : le code lui laisse la moitié de l'écran. */
+        @media (max-width:999px) { .code { --code-mirror-height:40vh; } }
+        ha-code-editor { display:block; }
         .row2 { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
         .color-row { display:flex; gap:6px; align-items:center; }
         .color-row input[type=color] { width:36px; height:32px; padding:2px; border-radius:4px; flex-shrink:0; }
@@ -3561,6 +3572,9 @@ class NeonMarkdownCardEditor extends HTMLElement {
       <div id="tab-shared" class="${this._tab === "shared" ? "" : "section-hidden"}">${this._sharedTab()}</div>
     `;
     this.querySelectorAll('ha-expansion-panel').forEach(p => { p.outlined = true; p.header = _t(p.dataset.header); });
+    const code = this.querySelector("ha-code-editor");
+    if (code) Object.assign(code, { hass: this._hass, mode: "jinja2", linewrap: true,
+      autocompleteEntities: true, autocompleteIcons: true, value: this._get("body", "content") });
     this._attach();
     this._resolveSwatches();
     requestAnimationFrame(() => this._resolveSwatches()); // pas encore monté au 1er build
@@ -3623,12 +3637,12 @@ class NeonMarkdownCardEditor extends HTMLElement {
   _bodyTab() {
     return `
       <h3>${_t('Contenu')}</h3>
+      ${this._code("Corps", "body", "content", '{% for a in state_attr("sensor.x","attackers")|sort(attribute="score",reverse=true) %}...{% endfor %}')}
       ${this._select("Format", "body", "format", [
         ["html", "HTML / Jinja"],
         ["markdown", "Markdown"],
       ])}
       <p class="hint">${_t(`HTML : blocs néon (div/span/svg/gradients). Markdown : **gras** [lien](url) # titre - liste. Les deux acceptent {% for %}, {% if %}, {{ states() }}, filtres |sort/map/join/format/clamp… + &lt;style&gt; scopé, data-entity → more-info`)}</p>
-      ${this._textarea("Corps", "body", "content", '{% for a in state_attr("sensor.x","attackers")|sort(attribute="score",reverse=true) %}...{% endfor %}', "body")}
       <ha-expansion-panel data-header="Typographie">
       ${this._fontSelect("Police", "body", "font_family")}
       ${this._px("Taille", "body", "font_size", "13")}
@@ -3680,6 +3694,13 @@ class NeonMarkdownCardEditor extends HTMLElement {
   _input(l, s, k, type = "text", ph = "") {
     return `<div class="field"><label>${_t(l)}</label><input type="${type}" data-section="${s}" data-key="${k}" value="${nmcEscAttr(this._get(s, k))}" placeholder="${_t(ph)}"/></div>`;
   }
+  // ha-code-editor vient du frontend HA ; la zone de texte reste le repli hors de HA.
+  _code(l, s, k, ph) {
+    const champ = customElements.get("ha-code-editor")
+      ? `<div class="field"><label>${_t(l)}</label><ha-code-editor placeholder="${nmcEscAttr(ph)}"></ha-code-editor></div>`
+      : this._textarea(l, s, k, ph, "body");
+    return `<div class="code">${champ}</div>`;
+  }
   _textarea(l, s, k, ph = "", cls = "") {
     return `<div class="field"><label>${_t(l)}</label><textarea class="${cls}" data-section="${s}" data-key="${k}" placeholder="${_t(ph)}">${nmcEscAttr(this._get(s, k))}</textarea></div>`;
   }
@@ -3721,6 +3742,11 @@ class NeonMarkdownCardEditor extends HTMLElement {
     return `<div class="field"><label>Padding</label><div style="display:flex;gap:6px;align-items:center"><input type="number" data-padding="v" value="${v}" min="0" step="1" style="flex:1"/><span style="font-size:11px;color:var(--secondary-text-color)">px ↕</span><input type="number" data-padding="h" value="${h}" min="0" step="1" style="flex:1"/><span style="font-size:11px;color:var(--secondary-text-color)">px ↔</span></div></div>`;
   }
   _attach() {
+    const code = this.querySelector("ha-code-editor");
+    if (code) this._on(code, "value-changed", (e) => {
+      e.stopPropagation();
+      this._set("body", "content", e.detail.value || null);
+    });
     this._on(this, "click", (e) => {
       const btn = e.target.closest(".tab-btn");
       if (!btn) return;
@@ -3759,6 +3785,9 @@ class NeonMarkdownCardEditor extends HTMLElement {
     });
   }
   _sync() {
+    // réécrire une valeur identique replacerait le curseur au début.
+    const code = this.querySelector("ha-code-editor");
+    if (code && code.value !== this._get("body", "content")) code.value = this._get("body", "content");
     this.querySelectorAll("[data-section][data-key]").forEach((inp) => {
       if (document.activeElement === inp) return;
       const v = this._get(inp.dataset.section, inp.dataset.key);
@@ -4014,9 +4043,12 @@ class NeonMarkdownCard extends HTMLElement {
             t0 = t1 - hc.hours * 3600 * 1000;
           const path =
             `history/period/${new Date(t0).toISOString()}?filter_entity_id=${encodeURIComponent(hc.entity)}` +
-            `&minimal_response&no_attributes&significant_changes_only`;
+            `&minimal_response&no_attributes&significant_changes_only` +
+            // sans end_time, HA s'arrête un jour après le début.
+            `&end_time=${new Date(t1).toISOString()}`;
           const res = await this._hass.callApi("GET", path);
-          let pts = ((res && res[0]) || [])
+          const rows = (res && res[0]) || [];
+          let pts = rows
             .map((row) => ({
               v: parseFloat(row.state ?? row.s),
               t: Date.parse(row.last_changed || row.last_updated || row.lu || 0),
@@ -4024,12 +4056,14 @@ class NeonMarkdownCard extends HTMLElement {
             .filter((p) => !isNaN(p.v) && p.t >= t0);
           if (pts.length > 240) {
             const stride = Math.ceil(pts.length / 240);
-            pts = pts.filter((_, idx) => idx % stride === 0);
+            pts = pts.filter((_, idx) => idx % stride === 0 || idx === pts.length - 1);
           }
           if (!pts.length) return;
           // step : valeur tenue jusqu'au changement suivant (registre, consigne) au lieu d'une
           // interpolation entre deux états, et prolongée jusqu'à maintenant (pas d'état émis
           // tant que la valeur ne bouge pas).
+          // n = mesures réelles : les points de marche ajoutés par step ne comptent pas.
+          const mesures = pts.length;
           if (hc.step) {
             const st = [pts[0]];
             for (let i = 1; i < pts.length; i++) {
@@ -4037,6 +4071,12 @@ class NeonMarkdownCard extends HTMLElement {
             }
             st.push({ v: pts[pts.length - 1].v, t: t1 });
             pts = st;
+          } else {
+            // HA n'émet rien tant que la valeur ne bouge pas : elle est tenue jusqu'à maintenant,
+            // sauf si le capteur est muet (unavailable, unknown).
+            const fin = rows[rows.length - 1];
+            const last = pts[pts.length - 1];
+            if (!isNaN(parseFloat(fin.state ?? fin.s)) && last.t < t1) pts.push({ v: last.v, t: t1 });
           }
           let mn = Infinity,
             mx = -Infinity;
@@ -4076,7 +4116,7 @@ class NeonMarkdownCard extends HTMLElement {
             max: mx,
             first: pts[0].v,
             last: pts[pts.length - 1].v,
-            n: pts.length,
+            n: mesures,
             hours: hc.hours,
           };
         } catch (e) {

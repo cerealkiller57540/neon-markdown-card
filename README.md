@@ -29,7 +29,7 @@ Every panel above is **one `neon-markdown-card`**: no other custom card, no temp
 - **`data-toggle="light.x"`** toggles an entity on tap; **`data-step="input_number.x|-0.5"`** changes a `number` / `input_number` by the given delta (kept within its min and max). Only entity ids written literally in the body are obeyed: an id that comes from a state or an attribute is ignored.
 - **Optional neon header**, the same as [neon-header-card](https://github.com/cerealkiller57540/Home-Assistant-Neon-Cards): icon, glow, two-colour gradient, flicker, scanline, hover glitch, font, each one configurable. Use `mode: both` (header and body), `title` (header only) or `body` (no header).
 - **25 ready-made keyframes** (`nmc-flicker`, `nmc-scan-scroll`, `nmc-ring-spin`, `nmc-data-flow`, `nmc-pulse-travel`, `nmc-dash-crawl`…) to use in inline `animation:`.
-- **Visual editor** for the header and frame; the body is edited as text.
+- **Visual editor** for the header and frame; the body is edited in Home Assistant's code editor (Jinja highlighting, entity and icon autocompletion).
 - `debug: true` prints template errors under the body. Guard rails cap output size, loop iterations and nesting depth, so a broken template cannot freeze the dashboard.
 
 ## 🖼️ Advanced examples
