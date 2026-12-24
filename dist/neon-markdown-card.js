@@ -1,4 +1,4 @@
-/* ── neon-markdown-card v5.4.1 ──
+/* ── neon-markdown-card v5.4.2 ──
  * Header néon (repris de neon-header-card-v2) + BODY full HTML/Markdown/Jinja.
  *
  *   type: custom:neon-markdown-card
@@ -244,7 +244,7 @@
  *   et des icônes), zone de texte en repli.
  */
 
-const NMC_VERSION = "5.4.1";
+const NMC_VERSION = "5.4.2";
 
 const nmcF2 = (n) => n.toFixed(2);
 
@@ -3252,6 +3252,7 @@ function nmcBuildConfig(raw) {
     glow_color: r.title?.glow_color ?? null,
     glow_size: r.title?.glow_size ?? 12,
     icon_glow_size: r.title?.icon_glow_size ?? null,
+    icon_glow_color: r.title?.icon_glow_color ?? null,
     gradient: r.title?.gradient ?? false,
     gradient_from: r.title?.gradient_from ?? null,
     gradient_to: r.title?.gradient_to ?? null,
@@ -3300,7 +3301,7 @@ function nmcBuildConfig(raw) {
 // Valeurs de config interpolées dans les déclarations du <style> : une valeur invalide pour sa
 // propriété (`red;}:host{…}` créerait une règle) reprend son défaut.
 const NMC_CSS_TITLE = {
-  color: ["color", null], icon_color: ["color", null], glow_color: ["color", null],
+  color: ["color", null], icon_color: ["color", null], glow_color: ["color", null], icon_glow_color: ["color", null],
   gradient_from: ["color", null], gradient_to: ["color", null], text_shadow: ["text-shadow", null],
   letter_spacing: ["letter-spacing", 0], font_weight: ["font-weight", 600],
 };
@@ -3392,6 +3393,10 @@ const _EN = {
  "Taille": "Size",
  "Taille glow": "Glow size",
  "Taille glow icône": "Icon glow size",
+ "Taille icône": "Icon size",
+ "Taille du glow de l'icône": "Icon glow size",
+ "Couleur du glow de l'icône": "Icon glow colour",
+ "défaut : comme le titre": "default: same as the title",
  "Texte": "Text",
  "Tirets": "Dashed",
  "Titre": "Title",
@@ -3535,6 +3540,7 @@ class NeonMarkdownCardEditor extends HTMLElement {
         .tab-btn.active { background:var(--primary-color); color:#fff; border-color:var(--primary-color); }
         .field { margin-bottom:10px; }
         label { display:block; font-size:11px; color:var(--ned-label); margin-bottom:3px; }
+        input[type=number]::-webkit-inner-spin-button { opacity:1; }
         input[type=text],input[type=number],select,textarea { width:100%; box-sizing:border-box; padding:6px 8px; border-radius:6px; border:1px solid var(--ned-line); background:var(--card-background-color); color:var(--primary-text-color); font-size:12px; }
         textarea { resize:vertical; min-height:48px; font-family:'Share Tech Mono',monospace; }
         textarea.body { min-height:160px; height:var(--code-mirror-height); }
@@ -3614,9 +3620,10 @@ class NeonMarkdownCardEditor extends HTMLElement {
       ])}
       <ha-expansion-panel data-header="Typographie">
       ${this._fontSelect("Police", "title", "font_family")}
-      <div class="row2">${this._px("Taille", "title", "font_size", "24")}${this._px("Épaisseur", "title", "font_weight", "600")}</div>
+      <div class="row2">${this._px("Taille", "title", "font_size", "24")}${this._number("Épaisseur", "title", "font_weight", "100", "900", "100")}</div>
       <div class="row2">${this._toggle("Majuscules", "title", "uppercase")}${this._toggle("Italique", "title", "italic")}</div>
       ${this._input("Espacement", "title", "letter_spacing", "text", "0.02em")}
+      ${this._px("Taille icône", "title", "icon_size", "")}
       </ha-expansion-panel>
       <ha-expansion-panel data-header="Couleurs">
       ${this._color("Couleur texte", "title", "color", "var(--ha-card-header-color, var(--primary-text-color))")}
@@ -3626,9 +3633,11 @@ class NeonMarkdownCardEditor extends HTMLElement {
       <div class="row2">${this._toggle("Glow", "title", "glow")}${this._toggle("Gradient", "title", "gradient")}</div>
       ${this._color("Couleur glow", "title", "glow_color", "var(--primary-color, #00E8FF)")}
       ${this._px("Taille glow", "title", "glow_size", "12")}
-      ${this._px("Taille glow icône", "title", "icon_glow_size", this._get("title", "glow_size") || "12")}
+      ${this._px("Taille du glow de l'icône", "title", "icon_glow_size", this._get("title", "glow_size") || "12")}
+      ${this._color("Couleur du glow de l'icône", "title", "icon_glow_color", this._get("title", "glow_color") || "var(--primary-color, #00E8FF)")}
       ${this._color("Gradient début", "title", "gradient_from", "var(--primary-color, #00E8FF)")}
       ${this._color("Gradient fin", "title", "gradient_to", "var(--accent-color, #FF50A0)")}
+      ${this._input("Text-shadow", "title", "text_shadow", "text", "0 0 10px #00fff9")}
       <div class="row2">${this._toggle("Flicker", "title", "flicker")}${this._toggle("Scanline CRT", "title", "scanline")}</div>
       ${this._toggle("Hover Glitch", "title", "hover_glitch")}
       </ha-expansion-panel>
@@ -3813,6 +3822,68 @@ class NeonMarkdownCardEditor extends HTMLElement {
     if (modeEl && document.activeElement !== modeEl) modeEl.value = this._config?.mode ?? "both";
   }
 }
+// Champs numériques à flèches : clé → { base, pas, min, max, px }.
+// base = valeur réelle quand le champ est vide (nombre, ou fonction de n(clé) pour un défaut qui dépend d'un autre champ).
+// px = CSS posé tel quel par la card : un nombre nu reçoit l'unité.
+// Une valeur en em, rem ou clamp() garde un champ texte : un type=number l'afficherait vide.
+((Editor, table) => {
+  const P = Editor.prototype, NB = /^\s*(-?(?:\d+\.?\d*|\.\d+))\s*(?:px)?\s*$/;
+  const nb = v => { const m = NB.exec(v ?? ''); return m ? +m[1] : null; };
+  const cle = el => (el.dataset.section ? el.dataset.section + '.' : '') + (el.dataset.key || el.dataset.k || '');
+  const def = k => table[k] || table[k.replace(/\.\d+\./, '.*.')];
+  const champs = ed => [...(ed.shadowRoot || ed).querySelectorAll('input')].filter(el => /^(text|number)$/.test(el.type) && def(cle(el)));
+  const libre = el => el.getRootNode().activeElement !== el;
+  const base = (ed, k) => {
+    const b = def(k)?.base;
+    return typeof b === 'function' ? b(q => nb(champs(ed).find(el => cle(el) === q)?.value) ?? base(ed, q), ed) : b;
+  };
+  const montre = ed => champs(ed).filter(libre).forEach(el => {
+    const k = cle(el), d = def(k), v = String(el.value).trim(), n = nb(v);
+    el.type = v && n === null ? 'text' : 'number';
+    if (d.pas != null) el.step = d.pas;
+    if (d.min != null) el.min = d.min;
+    if (d.max != null) el.max = d.max;
+    el.value = n ?? v;
+    if (d.base != null) el.placeholder = base(ed, k);
+  });
+  // champ vide : les flèches partent du défaut affiché, pas de zéro
+  const amorce = (ed, el) => {
+    if (el?.type !== 'number' || el.value !== '' || el.validity.badInput) return;
+    const b = base(ed, cle(el)) ?? nb(el.placeholder);
+    if (b != null) { el.value = b; el._amorce = true; }
+  };
+  const branche = ed => {
+    if (ed._fleches) return;
+    ed._fleches = true;
+    const r = ed.shadowRoot || ed;
+    r.addEventListener('pointerdown', e => { if (e.pointerType === 'mouse' && e.offsetX > e.target.offsetWidth - 28) amorce(ed, e.target); }, true);
+    r.addEventListener('keydown', e => { if (e.key === 'ArrowUp' || e.key === 'ArrowDown') amorce(ed, e.target); }, true);
+    r.addEventListener('input', e => { e.target._amorce = false; }, true);
+    const annule = e => { if (e.target._amorce) { e.target.value = ''; e.target._amorce = false; } };
+    r.addEventListener('pointerup', annule, true);
+    r.addEventListener('focusout', e => { annule(e); setTimeout(() => montre(ed)); });
+  };
+  for (const m of ['_render', '_renderEditor', '_build', '_syncValues', '_sync', '_buildEditor', '_syncEditor']) {
+    const f = P[m];
+    if (f) P[m] = function (...a) {
+      champs(this).filter(libre).forEach(el => { el.type = 'text'; });
+      const r = f.apply(this, a);
+      branche(this); montre(this);
+      return r;
+    };
+  }
+  if (Object.values(table).some(d => d.px)) {
+    const f = P._set;
+    P._set = function (k, v, ...a) { return f.call(this, k, def(k)?.px && v !== '' && nb(v) !== null ? nb(v) + 'px' : v, ...a); };
+  }
+})(NeonMarkdownCardEditor, {
+  'title.font_size': { base: 24, pas: 1, min: 1 },
+  'title.icon_size': { base: n => Math.round(n('title.font_size') * 1.2), pas: 1, min: 1 },
+  'title.font_weight': { base: 600, pas: 100, min: 100, max: 900 },
+  'title.letter_spacing': { base: 0.5, pas: 0.1, min: -20 },
+  'title.glow_size': { base: 12, pas: 1, min: 1 },
+  'title.icon_glow_size': { base: n => n('title.glow_size'), pas: 1, min: 0 },
+});
 customElements.define("neon-markdown-card-editor", NeonMarkdownCardEditor);
 
 /* ══════════════════════════════════════════════════════════════════
@@ -4164,7 +4235,14 @@ class NeonMarkdownCard extends HTMLElement {
       : "0.02em";
     const tGlowColor = t.glow_color || "var(--primary-color, #00E8FF)";
     const tGlowSize = parseFloat(t.glow_size) || 12;
-    const tIconGlowSize = parseFloat(t.icon_glow_size) || tGlowSize;
+    // Champ vide = glow du titre ; une valeur propre à l'icône l'emporte, même titre sans glow ; 0 = aucun.
+    const iconGlow = (h, on, size, color, k = 'icon_glow_') => {
+      const own = parseFloat(h[k + 'size']), s = own >= 0 ? own : size, own_c = h[k + 'color'], c = own_c || color;
+      if (own === 0) return 'none';
+      if (!(on || own > 0 || own_c)) return '';
+      return [[.2, '#fff'], [.4, c], [.8, c], [1, c]].map(([f, v]) => `drop-shadow(0 0 ${f === 1 ? s : Math.round(s * f)}px ${v})`).join(' ');
+    };
+    const tIconGlow = iconGlow(t, t.glow, tGlowSize, tGlowColor);
     const tGlowShadow = t.text_shadow
       ? `text-shadow: ${t.text_shadow};`
       : t.glow
@@ -4297,7 +4375,7 @@ class NeonMarkdownCard extends HTMLElement {
           padding:${sh.padding}; ${mode === "both" ? "padding-bottom:12px;" : ""} position:relative; overflow:visible; }
         ${bothGrid ? `.nmc-wrap>.nmc-icon-wrap{grid-column:1;grid-row:1;} .nmc-wrap>.nmc-text-wrap{display:contents;} .nmc-text-wrap>.nmc-title{grid-column:2;grid-row:1;align-self:center;} .nmc-text-wrap>.nmc-body{grid-column:1 / -1;grid-row:2;width:100%;padding-top:10px;margin-top:8px;border-top:1px solid;border-image:linear-gradient(90deg, transparent, rgba(98,0,234,0.55), rgba(0,255,249,0.25), transparent) 1;} ${t.scanline ? `.nmc-wrap>.nmc-scanlines{grid-column:1 / -1;grid-row:1;inset:auto;position:absolute;top:0;left:0;right:0;bottom:auto;height:100%;pointer-events:none;z-index:2;}` : ""}` : mode === "both" ? `.nmc-title{padding-bottom:10px;margin-bottom:10px;border-bottom:1px solid;border-image:linear-gradient(90deg, transparent, rgba(98,0,234,0.55), rgba(0,255,249,0.25), transparent) 1;}` : ""}
         .nmc-icon-wrap { display:${hasIcon ? "flex" : "none"}; align-items:center; justify-content:center; flex-shrink:0; overflow:visible; }
-        .nmc-icon-wrap ha-icon { --mdc-icon-size:${tIconSize}; color:${tIconColor}; overflow:visible; ${t.glow ? `filter:drop-shadow(0 0 ${Math.round(tIconGlowSize * 0.2)}px #fff) drop-shadow(0 0 ${Math.round(tIconGlowSize * 0.4)}px ${tGlowColor}) drop-shadow(0 0 ${Math.round(tIconGlowSize * 0.8)}px ${tGlowColor}) drop-shadow(0 0 ${tIconGlowSize}px ${tGlowColor});` : ""} ${t.flicker && !t.hover_glitch ? tFlickAnim : ""} }
+        .nmc-icon-wrap ha-icon { --mdc-icon-size:${tIconSize}; color:${tIconColor}; overflow:visible; ${tIconGlow && `filter:${tIconGlow};`} ${t.flicker && !t.hover_glitch ? tFlickAnim : ""} }
         .nmc-text-wrap { display:flex; flex-direction:column; gap:3px; text-align:${textAlign}; ${iconTop ? "align-items:center;" : ""} ${sh.align_h !== "center" ? "flex:1;" : ""} min-width:0; overflow:visible; }
         .nmc-title { display:${showTitle ? "block" : "none"}; font-family:${tFontFamily}; font-size:${tFontSize}; font-weight:${t.font_weight || 600}; letter-spacing:${tLetterSp}; line-height:1.2; overflow:visible; ${t.uppercase ? "text-transform:uppercase;" : ""}${t.italic ? "font-style:italic;" : ""}${tGradCSS || `color:${tColor};`}${!t.hover_glitch ? tGlowShadow : ""}${!t.hover_glitch ? tFlickAnim : ""}${t.hover_glitch ? "transition:transform 0.2s,text-shadow 0.2s;" : ""} }
         .nmc-body { display:${showBody ? "block" : "none"}; font-family:${bFontFamily}; font-size:${bFontSize}; font-weight:400; line-height:1.4; overflow:visible; color:${bColor}; }
