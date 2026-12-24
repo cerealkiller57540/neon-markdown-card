@@ -11,7 +11,7 @@
 
 [![Open your Home Assistant instance and open this repository in HACS.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=cerealkiller57540&repository=neon-markdown-card&category=plugin)
 
-<img src="https://raw.githubusercontent.com/cerealkiller57540/neon-markdown-card/main/images/examples.png" alt="Six Neon Markdown Cards on a dark theme: weather, lights, energy, a thermostat, home security and batteries, with a neon header, a plain header or no header" width="900">
+<img src="https://raw.githubusercontent.com/cerealkiller57540/neon-markdown-card/main/images/examples.png" alt="Six Neon Markdown Cards, each under a different theme: weather, lights, energy, a thermostat, home security and batteries, with a neon header, a plain header or no header" width="900">
 
 </div>
 
@@ -170,7 +170,7 @@ The output of a macro stays HTML, and the `{{ }}` inside the macro are escaped, 
 
 **Which languages are supported?** English and French. The editor and the card texts follow your Home Assistant language: French if it is French, English otherwise. Reload the page after changing the language. Every option can also be set in YAML.
 
-**Which theme is in the screenshots?** Neo Tokyo, the author's own dark theme (not published). The card works with any theme.
+**Which theme is in the screenshots?** Six different dark themes in the first picture, one per card, and Neo Tokyo, the author's own theme (not published), in the others. The card works with any theme.
 
 ## 🌃 More neon cards
 
