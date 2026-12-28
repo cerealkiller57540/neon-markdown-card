@@ -36,15 +36,15 @@ Every panel above is **one `neon-markdown-card`**: no other custom card, no temp
 
 <div align="center">
 
-<img src="https://raw.githubusercontent.com/cerealkiller57540/neon-markdown-card/main/images/main.png" alt="Seven dashboards built with Neon Markdown Card: a PC monitor, a network uplink panel, a world threat map, a solar farm, network ports and a weather station" width="900">
+<img src="https://raw.githubusercontent.com/cerealkiller57540/neon-markdown-card/main/images/main.png" alt="Eight panels built with Neon Markdown Card: a PC monitor on a motherboard, a fiber uplink, network ports, IP reports, a weather station, a world threat map, a solar farm and a DNS filter" width="900">
 
-<img src="https://raw.githubusercontent.com/cerealkiller57540/neon-markdown-card/main/images/live.webp" alt="The PC monitor panel, live: CPU ring, GPU fan, power feed, liquid loop and core matrix animating" width="380">
+<img src="https://raw.githubusercontent.com/cerealkiller57540/neon-markdown-card/main/images/live.webp" alt="The PC monitor panel, live: CPU ring, liquid loop, graphics card fans, power supply and drives animating" width="380">
 
-<img src="https://raw.githubusercontent.com/cerealkiller57540/neon-markdown-card/main/images/live-dns.webp" alt="A DNS filter panel, live: two resolvers with query rings, a packet flow animation and block rate" width="380">
+<img src="https://raw.githubusercontent.com/cerealkiller57540/neon-markdown-card/main/images/live-dns.webp" alt="A DNS filter panel, live: two resolvers drawn as 3D rings of cached, forwarded and blocked queries, with packets flowing through" width="380">
 
 </div>
 
-*Taken from the author's dashboard (French labels, real data, Neo Tokyo theme, glass background). Each panel is still one `neon-markdown-card`.*
+*Taken from the author's dashboard (sample data, Neo Tokyo theme, glass background). Each panel is still one `neon-markdown-card`.*
 
 ## 📦 Installation
 
